@@ -8,7 +8,7 @@
 //!   few texts from Rust as data.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::RwLock;
 
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 use windows::core::w;
@@ -17,10 +17,17 @@ use windows::core::w;
 pub const LANGUAGES: &[(&str, &str)] = &[("en", "English"), ("pt-BR", "Português (Brasil)")];
 const PT_BR: &str = include_str!("../locales/pt-BR.json");
 
-/// The language in use and its table (`None` for English).
-static CURRENT: OnceLock<(&'static str, Option<HashMap<String, String>>)> = OnceLock::new();
+type Language = (&'static str, Option<HashMap<String, String>>);
 
-/// Picks the language from the setting; before this (and in tests) everything is English.
+/// The language in use and its table (`None` for English).
+static CURRENT: RwLock<Option<&'static Language>> = RwLock::new(None);
+
+fn current() -> Option<&'static Language> {
+    *CURRENT.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Picks the language from the setting; before this (and in tests) everything is English. Called once, or
+/// twice when the profile picker (in the last profile's language) comes before the profile's own.
 pub fn init(setting: &str) {
     let tag = match setting {
         "en" => "en",
@@ -28,6 +35,9 @@ pub fn init(setting: &str) {
         _ if windows_language().as_deref() == Some("pt") => "pt-BR",
         _ => "en",
     };
+    if current().is_some_and(|(now, _)| *now == tag) {
+        return;
+    }
     let table = (tag == "pt-BR").then(|| match serde_json::from_str(PT_BR) {
         Ok(table) => table,
         Err(e) => {
@@ -35,17 +45,18 @@ pub fn init(setting: &str) {
             HashMap::new()
         }
     });
-    let _ = CURRENT.set((tag, table));
+    // Never freed: `t` hands out its texts for good.
+    *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Some(Box::leak(Box::new((tag, table))));
 }
 
 /// The language tag in use ("en" or "pt-BR").
 pub fn language() -> &'static str {
-    CURRENT.get().map_or("en", |(tag, _)| tag)
+    current().map_or("en", |(tag, _)| tag)
 }
 
 /// The translation table in use, for the settings page; `None` for English.
 pub fn strings() -> Option<&'static HashMap<String, String>> {
-    CURRENT.get().and_then(|(_, table)| table.as_ref())
+    current().and_then(|(_, table)| table.as_ref())
 }
 
 /// `en` in the current language.

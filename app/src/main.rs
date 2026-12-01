@@ -41,6 +41,8 @@ mod notify;
 mod player;
 mod plugins;
 mod privacy;
+mod profile_picker;
+mod profiles;
 mod remote;
 mod settings;
 mod settings_window;
@@ -57,7 +59,6 @@ mod traymenu;
 mod updater;
 mod wasm;
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -126,14 +127,20 @@ fn main() {
     }
     diag::start();
     smtc::set_app_id();
-    let profile = profile_dir();
-    let existed = profile.join("config.toml").exists();
+    let root = profiles::root();
+    let existed = root.join("config.toml").exists();
+    // Everything below belongs to the chosen profile (profiles.rs).
+    let Some(opened) = profiles::choose(&root, &mut hidden, &mut mini, measure) else { return };
+    let profile = opened.dir;
     let mut settings = settings::Settings::load(&profile);
     i18n::init(&settings.ui.language);
     if measure {
         settings.force_off(&plugins_off);
     } else {
-        settings_window::note_version(&profile, existed);
+        settings_window::note_version(&root, existed);
+    }
+    if opened.created {
+        settings_window::show_account_first();
     }
     let args = browser_args(&settings.browser);
     let extensions = extensions::Extensions::load(&profile, &settings);
@@ -147,6 +154,7 @@ fn main() {
     let window_state = tauri_plugin_window_state::Builder::new()
         .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED)
         .with_denylist(denylist)
+        .with_filename(profiles::window_state())
         .build();
 
     tauri::Builder::default()
@@ -187,13 +195,13 @@ fn main() {
             settings_window::settings_remote,
             settings_window::settings_extensions,
             settings_window::settings_fonts,
+            settings_window::settings_profiles,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
-            let launcher = launcher && splash::show(&handle, profile.clone());
+            let launcher = launcher && splash::show(&handle, root.clone());
             if !launcher {
-                let p = profile.clone();
-                std::thread::spawn(move || updater::cleanup(&p));
+                std::thread::spawn(move || updater::cleanup(&root));
             }
             wasm::start(app.handle());
             let window = WindowBuilder::new(app, "main")
@@ -327,11 +335,6 @@ fn browser_args(settings: &settings::Browser) -> String {
     )
 }
 
-fn profile_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| ".".into());
-    base.join("feathertune")
-}
-
 /// In-app navigation: the player domains and the sign-in domains. Everything else opens in the browser.
 fn allowed(url: &Url) -> bool {
     if url.scheme() == "about" {
@@ -456,6 +459,7 @@ fn native_menu(app: &AppHandle, lastfm: Option<&lastfm::LastFm>) -> tauri::Resul
         &autostart,
         &lastfm_item,
         &MenuItem::with_id(app, "settings", t("Settings"), true, None::<&str>)?,
+        &MenuItem::with_id(app, "switch_profile", t("Switch profile..."), true, None::<&str>)?,
         &PredefinedMenuItem::separator(app)?,
         &MenuItem::with_id(app, "quit", t("Quit"), true, None::<&str>)?,
     ])?;
@@ -495,6 +499,7 @@ pub(crate) fn tray_command(app: &AppHandle, id: &str) {
             }
         }
         "settings" => settings_window::open(app),
+        "switch_profile" => profiles::switch(app, None),
         "autostart" => {
             let manager = app.autolaunch();
             let on = !manager.is_enabled().unwrap_or(false);

@@ -92,7 +92,7 @@ struct Splash {
 
 /// Shows the screen at once (painted before the call returns, since the event loop is not running
 /// yet) and starts the update check. Main thread. `false`: no screen, show the window as usual.
-pub fn show(app: &AppHandle, profile: PathBuf) -> bool {
+pub fn show(app: &AppHandle, root: PathBuf) -> bool {
     // Set before the window exists, so the first paint has the text.
     set(t("Checking for updates…"), None);
     match unsafe { create() } {
@@ -108,7 +108,7 @@ pub fn show(app: &AppHandle, profile: PathBuf) -> bool {
                     }
                 }
             });
-            std::thread::spawn(move || run(&app, &profile));
+            std::thread::spawn(move || run(&app, &root));
             true
         }
         Err(e) => {
@@ -119,9 +119,9 @@ pub fn show(app: &AppHandle, profile: PathBuf) -> bool {
 }
 
 /// Update check, download and install; then the update step is done.
-fn run(app: &AppHandle, profile: &std::path::Path) {
-    updater::cleanup(profile);
-    if updater::installed(profile) {
+fn run(app: &AppHandle, root: &std::path::Path) {
+    updater::cleanup(root);
+    if updater::installed(root) {
         match updater::check() {
             Ok(Some(update)) => {
                 let text = |fraction: Option<f32>| match fraction {
@@ -129,9 +129,11 @@ fn run(app: &AppHandle, profile: &std::path::Path) {
                     None => tf("Downloading version {}…", &[&update.version]),
                 };
                 set(&text(Some(0.0)), Some(0.0));
-                match updater::install(&update, profile, |f| set(&text(f), f)) {
+                match updater::install(&update, root, |f| set(&text(f), f)) {
                     Ok(()) => {
                         INSTALLING.store(true, Ordering::Relaxed);
+                        // The new version starts in this profile, without asking again.
+                        crate::profiles::resume();
                         set(&tf("Installing version {}, feathertune will restart", &[&update.version]), None);
                         // The installer closes this process; leave before it has to.
                         std::thread::sleep(Duration::from_millis(1200));

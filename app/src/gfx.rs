@@ -11,6 +11,7 @@
 //! the floating lyrics (a layered window), the taskbar's thumbnail button icons and the lyrics cards.
 
 use std::cell::OnceCell;
+use std::mem::ManuallyDrop;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -59,13 +60,14 @@ struct Factories {
 }
 
 thread_local! {
-    static FACTORIES: OnceCell<Factories> = const { OnceCell::new() };
+    /// Never released: Direct2D faults when its factory goes away while the process is ending.
+    static FACTORIES: OnceCell<ManuallyDrop<Factories>> = const { OnceCell::new() };
 }
 
 fn factories() -> Result<Factories> {
     FACTORIES.with(|cell| {
         if let Some(f) = cell.get() {
-            return Ok(f.clone());
+            return Ok((**f).clone());
         }
         let f = unsafe {
             Factories {
@@ -73,7 +75,7 @@ fn factories() -> Result<Factories> {
                 dwrite: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?,
             }
         };
-        Ok(cell.get_or_init(|| f).clone())
+        Ok((**cell.get_or_init(|| ManuallyDrop::new(f))).clone())
     })
 }
 

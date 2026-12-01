@@ -961,6 +961,8 @@ $('remote-forget').addEventListener('click', async () => {
 });
 window.addEventListener('remote-changed', loadRemote);
 
+// Nothing else changes the profiles while this window is open, so they are read once.
+let profilesLoaded = false;
 const load = async () => {
   try {
     const s = await invoke('settings_get');
@@ -978,6 +980,11 @@ const load = async () => {
     renderChangelog(s.changelog, s.updated_from);
     renderPlugins(s.plugins);
     loadRemote();
+    // After the strings: it writes texts of its own.
+    if (!profilesLoaded) {
+      profilesLoaded = true;
+      loadProfiles();
+    }
     renderLastFm(s.lastfm);
     $('discord-id').textContent = t(
       s.discord.built_in
@@ -1593,6 +1600,160 @@ $('stats-clear').addEventListener('click', async () => {
   loadStats();
 });
 $('restart-button').addEventListener('click', () => action('restart'));
+
+// Account (profiles.rs): the profile in use, the others and what happens at startup, through
+// settings_profiles. Pictures are cropped and turned upright here, so Rust gets small PNGs.
+const avatar = (span, p) => {
+  span.replaceChildren();
+  span.style.background = p.photo ? '' : `hsl(${p.hue + 8} 68% 36%)`;
+  if (p.photo) {
+    const img = el('img');
+    img.alt = '';
+    img.src = p.photo;
+    span.append(img);
+  } else {
+    span.textContent = [...p.name][0]?.toUpperCase() ?? '';
+  }
+};
+const megabytes = (bytes) => `${Math.max(1, Math.round(bytes / 1048576))} MB`;
+const renderProfiles = (s) => {
+  const me = s.profiles.find((p) => p.id === s.current);
+  const banner = $('profile-banner');
+  banner.hidden = !s.banner;
+  if (s.banner) banner.src = s.banner;
+  // The built-in ones are halftones already and come at full size.
+  banner.classList.toggle('pixels', s.effect === 'dither' && !s.preset);
+  avatar($('profile-photo'), me);
+  if (document.activeElement !== $('profile-name')) $('profile-name').value = me.name;
+  $('photo-clear').hidden = !me.photo;
+  $('banner-clear').hidden = !s.has_banner;
+
+  $('banner-presets').replaceChildren(
+    ...s.presets.map((p) => {
+      const b = el('button');
+      b.type = 'button';
+      b.title = p.name;
+      b.setAttribute('aria-label', p.name);
+      b.setAttribute('aria-pressed', String(p.id === s.preset));
+      if (p.thumb) {
+        const img = el('img');
+        img.alt = '';
+        img.src = p.thumb;
+        b.append(img);
+      } else b.textContent = p.name;
+      b.addEventListener('click', () => profileOp('preset', { id: p.id }));
+      return b;
+    }),
+  );
+
+  const option = (value, text) => {
+    const o = el('option', '', text);
+    o.value = value;
+    return o;
+  };
+  $('profile-startup').replaceChildren(
+    option('ask', t('Always ask')),
+    option('last', t('Open the last one used')),
+    ...s.profiles.map((p) => option(p.id, tf('Always open {}', p.name))),
+  );
+  $('profile-startup').value = s.startup;
+  $('profile-effect').value = s.effect;
+
+  $('profile-list').replaceChildren(
+    ...s.profiles.map((p) => {
+      const li = el('li');
+      const face = el('span', 'avatar');
+      avatar(face, p);
+      const body = el('div', 'body');
+      body.append(el('div', 'title', p.name));
+      const about = [p.id === s.current && t('Profile in use'), p.main && t('Original profile'), p.size !== null && megabytes(p.size)];
+      body.append(el('div', 'detail', about.filter(Boolean).join(' · ')));
+      li.append(face, body);
+      if (p.id !== s.current) {
+        const go = el('button', 'secondary', t('Switch'));
+        go.type = 'button';
+        go.title = t('The app restarts');
+        go.addEventListener('click', () => profileOp('switch', { id: p.id }));
+        li.append(go);
+        if (!p.main) {
+          const del = el('button', 'secondary', t('Delete'));
+          del.type = 'button';
+          del.addEventListener('click', () => {
+            const ask = tf('Delete {} and everything in it ({})? This cannot be undone.', p.name, megabytes(p.size));
+            if (confirm(ask)) profileOp('delete', { id: p.id });
+          });
+          li.append(del);
+        }
+      }
+      return li;
+    }),
+  );
+  $('profile-create').disabled = s.full;
+  $('profile-full').hidden = !s.full;
+};
+const profileOp = async (op, arg) => {
+  try {
+    const s = await invoke('settings_profiles', { op, arg: arg ?? null });
+    showError('');
+    if (s) renderProfiles(s);
+    return true;
+  } catch (err) {
+    showError(String(err));
+    return false;
+  }
+};
+const loadProfiles = () => profileOp('get');
+
+// The picture's center, scaled to w × h, as the base64 of a PNG.
+const cropped = async (file, w, h) => {
+  const image = await createImageBitmap(file);
+  const canvas = el('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const k = Math.max(w / image.width, h / image.height);
+  const g = canvas.getContext('2d');
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(image, (w - image.width * k) / 2, (h - image.height * k) / 2, image.width * k, image.height * k);
+  image.close();
+  const blob = await new Promise((done) => canvas.toBlob(done, 'image/png'));
+  return base64(await blob.arrayBuffer());
+};
+for (const [kind, w, h] of [
+  ['photo', 256, 256],
+  ['banner', 1520, 960],
+]) {
+  const input = $(`${kind}-file`);
+  $(`${kind}-pick`).addEventListener('click', () => input.click());
+  $(`${kind}-clear`).addEventListener('click', () => profileOp('image_clear', { kind }));
+  input.addEventListener('change', async () => {
+    const file = input.files[0];
+    input.value = '';
+    if (!file) return;
+    let data;
+    try {
+      data = await cropped(file, w, h);
+    } catch {
+      showError(t('That picture could not be read.'));
+      return;
+    }
+    profileOp('image', { kind, data });
+  });
+}
+$('profile-name').addEventListener('change', async (e) => {
+  const input = e.currentTarget;
+  const saved = await profileOp('rename', { name: input.value });
+  input.classList.toggle('invalid', !saved);
+  if (saved) flashSaved(input);
+});
+$('profile-startup').addEventListener('change', (e) => profileOp('startup', { value: e.currentTarget.value }));
+$('profile-effect').addEventListener('change', (e) => profileOp('effect', { value: e.currentTarget.value }));
+$('profile-new').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (await profileOp('create', { name: $('profile-new-name').value, copy: $('profile-copy').checked })) {
+    $('profile-new-name').value = '';
+    $('profile-copy').checked = false;
+  }
+});
 
 // The Last.fm sign-in finishes in the browser, and the track (its colors) may change: refresh when
 // the window comes back.

@@ -155,9 +155,11 @@ fn entries(app: &AppHandle) -> Vec<Entry> {
         item("autostart", "Start with Windows", Some(app.autolaunch().is_enabled().unwrap_or(false)), true),
         item("lastfm", crate::lastfm_label(lastfm), None, lastfm.is_some()),
         item("settings", "Settings", None, true),
-        Entry::Separator,
-        item("quit", "Quit", None, true),
     ]);
+    if crate::profiles::several() {
+        list.push(item("switch_profile", "Switch profile...", None, true));
+    }
+    list.extend([Entry::Separator, item("quit", "Quit", None, true)]);
     list
 }
 

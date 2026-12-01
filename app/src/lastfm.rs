@@ -33,8 +33,9 @@ use crate::settings::LastFm as Settings;
 
 const API: &str = "https://ws.audioscrobbler.com/2.0/";
 const AUTH_URL: &str = "https://www.last.fm/api/auth/";
-const KEYRING_SERVICE: &str = "feathertune";
-const KEYRING_USER: &str = "lastfm-session";
+pub const KEYRING_SERVICE: &str = "feathertune";
+/// Each profile has its own (`profiles::credential`).
+pub const KEYRING_USER: &str = "lastfm-session";
 /// Shorter tracks are never scrobbled.
 const MIN_LENGTH: f64 = 30.0;
 const MAX_WAIT: f64 = 240.0;
@@ -114,7 +115,9 @@ pub fn start(app: &AppHandle, settings: &Settings, profile: &Path) -> Option<Las
             .timeout_global(Some(Duration::from_secs(15)))
             .build(),
     );
-    let session = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).and_then(|e| e.get_password()).ok();
+    let session = keyring::Entry::new(KEYRING_SERVICE, &crate::profiles::credential(KEYRING_USER))
+        .and_then(|e| e.get_password())
+        .ok();
     let lastfm = LastFm(Arc::new(Inner {
         api_key: api_key.to_owned(),
         secret: secret.to_owned(),
@@ -162,7 +165,7 @@ impl LastFm {
     }
 
     fn set_session(&self, key: Option<String>) {
-        let entry = match keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER) {
+        let entry = match keyring::Entry::new(KEYRING_SERVICE, &crate::profiles::credential(KEYRING_USER)) {
             Ok(e) => e,
             Err(e) => {
                 crate::diag::log("lastfm", format_args!("credential store unavailable: {e}"));

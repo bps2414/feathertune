@@ -47,6 +47,7 @@ A lightweight Windows desktop shell for a web music player, written in Rust with
 - Tray icon, close to the tray with memory trimmed, media keys and the Windows media flyout, global shortcuts, track toasts while hidden.
 - Previous / play-pause / next on the taskbar thumbnail and optional track progress on the taskbar button.
 - A tray menu in the app's look, with the track and its controls, and a sleep timer (pause after 15 to 60 minutes or at the end of the track).
+- Profiles with a photo and a banner, chosen when the app opens: each has its own account, settings, plugins, Last.fm and history.
 - Back and forward buttons on the title bar.
 - Precise volume: the mouse wheel over the player changes the volume by 2% (10% with Shift), with optional global volume keys.
 
@@ -104,7 +105,7 @@ cargo build --release
 
 ## Configuration
 
-`%LOCALAPPDATA%\feathertune\config.toml` (created on first run with the plugin list, outside the repository; an existing file keeps the values written in it). The settings window (the gear on the title bar, or tray menu > Settings) edits everything below and keeps your comments; editing by hand works too. Everything is optional:
+`%LOCALAPPDATA%\feathertune\config.toml` (created on first run with the plugin list, outside the repository; an existing file keeps the values written in it). Each other profile has its own in `profiles\<id>\`. The settings window (the gear on the title bar, or tray menu > Settings) edits everything below and keeps your comments; editing by hand works too. Everything is optional:
 
 <details>
 <summary>Every option, with comments</summary>

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-settings-profiles"
+description = "Enables the settings_profiles command without any pre-configured scope."
+commands.allow = ["settings_profiles"]
+
+[[permission]]
+identifier = "deny-settings-profiles"
+description = "Denies the settings_profiles command without any pre-configured scope."
+commands.deny = ["settings_profiles"]

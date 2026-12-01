@@ -14,6 +14,7 @@
     <h1>Settings</h1>
     <input id="search" type="search" placeholder="Search settings" aria-label="Search settings" autocomplete="off" spellcheck="false">
     <nav role="tablist" aria-label="Sections" aria-orientation="vertical">
+      <button role="tab" type="button" data-tab="account"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="4"/><path d="M4.5 20c1-4 4-6 7.5-6s6.500 2 7.500 6"/></svg><span>Account</span></button>
       <button role="tab" type="button" data-tab="general" aria-selected="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg><span>General</span></button>
       <button role="tab" type="button" data-tab="look"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" class="fill"/></svg><span>Appearance</span></button>
       <button role="tab" type="button" data-tab="lyrics"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h11M4 17h14"/></svg><span>Lyrics</span></button>
@@ -36,6 +37,66 @@
     <!-- A page: a title, a short line under it, then sections (a heading over one group of rows). Every
          `[data-plugin]` item gets the plugin's name, summary, details and switch on top (settings.js); what
          is inside it are the plugin's options, shown while it is on. -->
+    <section role="tabpanel" data-panel="account" hidden>
+      <h2>Account</h2>
+      <p class="lead">Local profiles: each has its own account, settings, plugins, Last.fm and history. They are kept apart, not protected: there is no password.</p>
+      <div class="group profile-card">
+        <div class="banner"><img id="profile-banner" alt="" hidden></div>
+        <div class="profile-head">
+          <span id="profile-photo" class="avatar large"></span>
+          <div class="body">
+            <input id="profile-name" type="text" maxlength="32" aria-label="Profile name" autocomplete="off" spellcheck="false">
+            <div class="desc">Profile in use</div>
+          </div>
+          <div class="buttons">
+            <button id="photo-pick" type="button" class="secondary">Change photo</button>
+            <button id="photo-clear" type="button" class="secondary" hidden>Remove photo</button>
+          </div>
+          <input id="photo-file" type="file" accept="image/*" hidden>
+          <input id="banner-file" type="file" accept="image/*" hidden>
+        </div>
+        <div class="setting column">
+          <div class="body"><div class="name">Banner</div><div class="desc">Pick one of these or a picture of your own.</div></div>
+          <div id="banner-presets" class="presets"></div>
+          <div class="actions">
+            <button id="banner-pick" type="button" class="secondary">Choose a picture</button>
+            <button id="banner-clear" type="button" class="secondary" hidden>Remove banner</button>
+          </div>
+        </div>
+      </div>
+      <h3>When the app opens</h3>
+      <div class="group">
+        <div class="setting">
+          <div class="body"><div class="name">Profile</div><div class="desc">Hold Shift while opening to choose anyway.</div></div>
+          <select id="profile-startup" aria-label="Profile"></select>
+        </div>
+        <div class="setting">
+          <div class="body"><div class="name">Profile screen effect</div><div class="desc">None also turns off its animation.</div></div>
+          <select id="profile-effect" aria-label="Profile screen effect">
+            <option value="dither">Dither</option>
+            <option value="glass">Glass</option>
+            <option value="none">None</option>
+          </select>
+        </div>
+      </div>
+      <h3>Profiles on this PC</h3>
+      <div class="group"><ul id="profile-list" class="devices"></ul></div>
+      <form id="profile-new" class="group">
+        <div class="setting">
+          <div class="body"><div class="name">New profile</div></div>
+          <input id="profile-new-name" type="text" maxlength="32" placeholder="Name" aria-label="New profile" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="setting">
+          <div class="body"><div class="name">Copy these settings</div><div class="desc">Never the account, Last.fm, history or extensions.</div></div>
+          <input id="profile-copy" type="checkbox" class="switch" aria-label="Copy these settings">
+        </div>
+        <div class="setting">
+          <div class="body"><div class="desc" id="profile-full" hidden>There are as many profiles as fit.</div></div>
+          <button id="profile-create" type="submit">Create</button>
+        </div>
+      </form>
+    </section>
+
     <section role="tabpanel" data-panel="general">
       <h2>General</h2>
       <h3>Startup</h3>

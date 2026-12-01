@@ -116,6 +116,16 @@ fn look(art: &Art) -> (Theme, Value) {
     (Theme { ink, glows }, page)
 }
 
+/// Four colors from dark to light around a hue (degrees), for a profile without a banner.
+pub fn hue_ramp(hue: f32) -> [u32; 4] {
+    [
+        from_hsl(hue, 0.45, 0.09),
+        from_hsl(hue + 8.0, 0.68, 0.36),
+        from_hsl(hue + 78.0, 0.82, 0.62),
+        from_hsl(hue + 118.0, 0.95, 0.83),
+    ]
+}
+
 /// A glow color: vivid, and dark enough for white text over it.
 fn glow(c: u32) -> u32 {
     let (h, s, l) = to_hsl(c);

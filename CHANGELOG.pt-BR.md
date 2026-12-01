@@ -2,6 +2,13 @@
 
 O que mudou em cada versão do feathertune. Os instaladores estão na [página de releases](https://github.com/bps2414/feathertune/releases). (English: [CHANGELOG.md](CHANGELOG.md))
 
+## 1.4.0 — 2026-11-30
+
+- **Perfis:** cada um tem sua própria conta, ajustes, plugins, extensões, Last.fm, histórico, celulares pareados e posição da janela. O que você tem hoje vira o perfil original, intocado; crie outros na nova página **Conta** das configurações, do zero ou copiando só os ajustes. Até 8; ficam separados, não protegidos por senha.
+- **Uma tela de perfis ao abrir o app:** o banner do perfil selecionado, em dither nas cores dele, com os perfis numa prateleira fosca. Pergunte sempre, abra o último ou sempre um deles; segure Shift ao abrir para escolher mesmo assim, ou use **Trocar de perfil...** no menu da bandeja. Só aparece quando há mais de um perfil, e nunca ao iniciar com o Windows.
+- **Foto e banner** em cada perfil: imagens suas ou um dos quatro banners que vêm com o app. O efeito da tela pode ser dither, vidro ou nenhum (nenhum também desliga a animação dela).
+- Ainda não conferido no app rodando: duas contas reais e duas sessões do Last.fm lado a lado, um celular pareado em cada perfil, e atualizar ou desinstalar com vários perfis. A presença no Discord usa sempre a conta do Discord aberta no PC.
+
 ## 1.3.1 — 2026-11-27
 
 - **Palco: o cartão de abertura não fica mais por cima da letra.** A capa, o título e o artista da abertura agora saem quando a primeira linha chega, em vez de ficarem atrás da letra pelo resto da música.

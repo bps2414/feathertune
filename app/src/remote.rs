@@ -58,7 +58,8 @@ const PAIR_PROLOGUE: &[u8] = b"feathertune-remote/1 pair";
 const KK_PROLOGUE: &[u8] = b"feathertune-remote/1";
 const DEVICES_FILE: &str = "remote-devices.json";
 const KEYRING_SERVICE: &str = "feathertune";
-const KEYRING_USER: &str = "remote-key";
+/// Each profile has its own (`profiles::credential`).
+pub const KEYRING_USER: &str = "remote-key";
 
 const PAIRING_WINDOW: Duration = Duration::from_secs(120);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -1119,7 +1120,8 @@ fn random32() -> Result<[u8; 32], String> {
 }
 
 fn load_keys() -> Result<Keys, String> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| format!("credential store: {e}"))?;
+    let entry = keyring::Entry::new(KEYRING_SERVICE, &crate::profiles::credential(KEYRING_USER))
+        .map_err(|e| format!("credential store: {e}"))?;
     match entry.get_password() {
         Ok(text) => match Keys::from_text(&text) {
             Some(keys) => return Ok(keys),
@@ -1134,7 +1136,7 @@ fn load_keys() -> Result<Keys, String> {
 }
 
 fn store_keys(keys: &Keys) -> Result<(), String> {
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)
+    keyring::Entry::new(KEYRING_SERVICE, &crate::profiles::credential(KEYRING_USER))
         .and_then(|e| e.set_password(&keys.to_text()))
         .map_err(|e| format!("credential store: {e}"))
 }

@@ -344,6 +344,146 @@ fn backdrop_pixels(src: &[u8], n: usize, sigma: f32) -> Vec<u8> {
     out
 }
 
+/// A picture file center-cropped and scaled to exactly `w` × `h`, premultiplied BGRA.
+pub fn cover(bytes: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream = wic.CreateStream()?;
+        stream.InitializeFromMemory(bytes)?;
+        let decoder = wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+        let frame = decoder.GetFrame(0)?;
+        let (mut fw, mut fh) = (0, 0);
+        frame.GetSize(&mut fw, &mut fh)?;
+        if fw == 0 || fh == 0 || fw > MAX_SOURCE_SIDE || fh > MAX_SOURCE_SIDE || w == 0 || h == 0 {
+            return Err(Error::from_hresult(E_FAIL));
+        }
+        let k = (fw as f32 / w as f32).min(fh as f32 / h as f32);
+        let (cw, ch) = (((w as f32 * k) as u32).clamp(1, fw), ((h as f32 * k) as u32).clamp(1, fh));
+        let crop =
+            WICRect { X: ((fw - cw) / 2) as i32, Y: ((fh - ch) / 2) as i32, Width: cw as i32, Height: ch as i32 };
+        // Converted first: the scaler averages real colors, not a palette's indices.
+        let converter = wic.CreateFormatConverter()?;
+        converter.Initialize(
+            &frame,
+            &GUID_WICPixelFormat32bppPBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )?;
+        let clipper = wic.CreateBitmapClipper()?;
+        clipper.Initialize(&converter, &crop)?;
+        let scaler = wic.CreateBitmapScaler()?;
+        scaler.Initialize(&clipper, w, h, WICBitmapInterpolationModeFant)?;
+        let mut pixels = vec![0u8; w as usize * h as usize * 4];
+        scaler.CopyPixels(std::ptr::null(), w * 4, &mut pixels)?;
+        Ok(pixels)
+    }
+}
+
+fn luma(px: &[u8; 4]) -> f32 {
+    0.114 * f32::from(px[0]) + 0.587 * f32::from(px[1]) + 0.299 * f32::from(px[2])
+}
+
+/// The range of light in a picture, without its darkest and lightest 2%.
+fn luma_range(pixels: &[u8]) -> (f32, f32) {
+    let mut bins = [0usize; 256];
+    for px in pixels.as_chunks::<4>().0 {
+        bins[luma(px) as usize & 255] += 1;
+    }
+    let skip = pixels.len() / 4 / 50;
+    let at = |mut order: Box<dyn Iterator<Item = usize>>| {
+        let mut seen = 0;
+        order
+            .find(|i| {
+                seen += bins[*i];
+                seen > skip
+            })
+            .unwrap_or(0) as f32
+    };
+    let (lo, hi) = (at(Box::new(0..256)), at(Box::new((0..256).rev())));
+    (lo, hi.max(lo + 1.0))
+}
+
+/// Four colors of a picture from dark to light: the average of the pixels around each quarter of its
+/// range of light. A flat picture's missing ones are mixed from the others.
+pub fn ramp(pixels: &[u8]) -> [u32; 4] {
+    let (lo, hi) = luma_range(pixels);
+    let mut sums = [[0u64; 4]; 4];
+    for px in pixels.as_chunks::<4>().0 {
+        let i = (((luma(px) - lo) / (hi - lo)).clamp(0.0, 1.0) * 3.0).round() as usize;
+        for c in 0..3 {
+            sums[i][c] += u64::from(px[c]);
+        }
+        sums[i][3] += 1;
+    }
+    let mean: [Option<u32>; 4] = sums.map(|s| {
+        let c = |i: usize| s[i].checked_div(s[3]).map(|v| v as u32);
+        Some(c(2)? << 16 | c(1)? << 8 | c(0)?)
+    });
+    std::array::from_fn(|i| {
+        let below = (0..=i).rev().find_map(|k| mean[k].map(|c| (k, c)));
+        let above = (i..4).find_map(|k| mean[k].map(|c| (k, c)));
+        match (below, above) {
+            (Some((a, ca)), Some((b, cb))) if b > a => crate::gfx::lerp_color(ca, cb, (i - a) as f32 / (b - a) as f32),
+            (Some((_, c)), _) | (_, Some((_, c))) => c,
+            (None, None) => 0,
+        }
+    })
+}
+
+/// The threshold of an 8×8 ordered (Bayer) dither at `x`, `y`: 64 even steps, between 0 and 1.
+pub fn bayer(x: usize, y: usize) -> f32 {
+    let mut v = 0;
+    for bit in 0..3 {
+        let (xb, yb) = ((x >> bit) & 1, (y >> bit) & 1);
+        v |= ((xb ^ yb) << 1 | yb) << (2 * (2 - bit));
+    }
+    (v as f32 + 0.5) / 64.0
+}
+
+/// A picture (premultiplied BGRA, rows of `w` pixels) dithered by its light into the four colors of `ramp`.
+pub fn dither(pixels: &[u8], w: usize, ramp: &[u32; 4]) -> Vec<u8> {
+    let (lo, hi) = luma_range(pixels);
+    let mut out = Vec::with_capacity(pixels.len());
+    for (n, px) in pixels.as_chunks::<4>().0.iter().enumerate() {
+        let level = ((luma(px) - lo) / (hi - lo)).clamp(0.0, 1.0) * 3.0;
+        let i = level as usize;
+        let c = ramp[(i + usize::from(level - i as f32 > bayer(n % w, n / w))).min(3)];
+        out.extend([c as u8, (c >> 8) as u8, (c >> 16) as u8, 255]);
+    }
+    out
+}
+
+/// Blurs a picture (premultiplied BGRA, rows of `w` pixels) with three box passes of `radius`, edges clamped.
+pub fn soften(pixels: &[u8], w: usize, radius: usize) -> Vec<u8> {
+    let h = pixels.len() / 4 / w;
+    // One pass along lines of `len` pixels, `step` apart.
+    let pass = |from: &[u8], len: usize, step: usize, lines: usize, line_step: usize| {
+        let mut to = vec![0u8; from.len()];
+        let span = (radius * 2 + 1) as u32;
+        for line in 0..lines {
+            let at = |i: isize| (line * line_step + i.clamp(0, len as isize - 1) as usize * step) * 4;
+            for c in 0..4 {
+                let r = radius as isize;
+                let mut sum: u32 = (-r..=r).map(|i| u32::from(from[at(i) + c])).sum();
+                for i in 0..len as isize {
+                    to[at(i) + c] = (sum / span) as u8;
+                    sum = sum + u32::from(from[at(i + r + 1) + c]) - u32::from(from[at(i - r) + c]);
+                }
+            }
+        }
+        to
+    };
+    let mut out = pixels.to_vec();
+    for _ in 0..3 {
+        out = pass(&out, w, 1, h, w);
+        out = pass(&out, h, w, w, 1);
+    }
+    out
+}
+
 /// Encodes top-down BGRA pixels (straight alpha) as PNG.
 pub fn png(pixels: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
     unsafe {
@@ -379,6 +519,26 @@ pub fn png(pixels: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dither_uses_only_its_colors_and_keeps_the_light() {
+        let mut seen: Vec<u32> = (0..64).map(|i| (bayer(i % 8, i / 8) * 64.0) as u32).collect();
+        seen.sort_unstable();
+        assert_eq!(seen, (0..64).collect::<Vec<_>>());
+        let (w, h) = (64usize, 32usize);
+        let gradient: Vec<u8> = (0..w * h).flat_map(|n| [(n % w * 4) as u8; 3].into_iter().chain([255])).collect();
+        let ramp = ramp(&gradient);
+        assert!(ramp.windows(2).all(|c| c[0] < c[1]), "{ramp:x?}");
+        let out = dither(&gradient, w, &ramp);
+        let color = |px: &[u8; 4]| u32::from(px[2]) << 16 | u32::from(px[1]) << 8 | u32::from(px[0]);
+        assert!(out.as_chunks::<4>().0.iter().all(|px| ramp.contains(&color(px))));
+        assert_eq!(color(&out.as_chunks::<4>().0[0]), ramp[0]);
+        assert_eq!(color(&out.as_chunks::<4>().0[w - 1]), ramp[3]);
+        // A flat picture is one color, blurred or not.
+        let flat = [10u8, 20, 30, 255].repeat(w * h);
+        assert_eq!(soften(&flat, w, 4), flat);
+        assert_eq!(super::ramp(&flat), [0x1e140a; 4]);
+    }
 
     #[test]
     fn the_halo_is_solid_in_the_middle_and_gone_at_the_sides() {

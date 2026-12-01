@@ -9,7 +9,7 @@
 //!   any webview but `settings`: the site cannot load, embed or fetch these pages.
 //! - `capabilities/settings-window.json` grants the `settings_*` commands (`settings_get`, `settings_set`,
 //!   `settings_action`, `settings_stats`, `settings_mix`, `settings_remote`, `settings_fonts`,
-//!   `settings_extensions`) to the webview labelled `settings` and local origins only. The site webview
+//!   `settings_extensions`, `settings_profiles`) to the webview labelled `settings` and local origins only. The site webview
 //!   is `site` with a remote origin, so it never matches; `capabilities/player-bridge.json` grants only the
 //!   site's read-only/sandboxed commands (`player_state`, `audio_facts`, `mix_open`, `ext_call`). Each
 //!   command also checks the caller's label itself.
@@ -80,16 +80,18 @@ const LAST_VERSION: &str = "last-version.txt";
 static UPDATED_FROM: OnceLock<String> = OnceLock::new();
 /// What's new is still to be shown this run.
 static WHATS_NEW: AtomicBool = AtomicBool::new(false);
+/// Account is still to be shown this run.
+static ACCOUNT: AtomicBool = AtomicBool::new(false);
 
-/// Records this version in the profile and notes an update. Only the installed copy (a build run
-/// from `target/` never shows it); `existed`: the profile had a `config.toml` before this start, so
-/// a first install, which has none, shows nothing.
-pub fn note_version(profile: &Path, existed: bool) {
-    if !crate::updater::installed(profile) {
+/// Records this version in the install folder (one for all profiles) and notes an update. Only the
+/// installed copy (a build run from `target/` never shows it); `existed`: the main profile had a
+/// `config.toml` before this start, so a first install, which has none, shows nothing.
+pub fn note_version(root: &Path, existed: bool) {
+    if !crate::updater::installed(root) {
         return;
     }
     let current = env!("CARGO_PKG_VERSION");
-    let path = profile.join(LAST_VERSION);
+    let path = root.join(LAST_VERSION);
     let before = std::fs::read_to_string(&path).ok().map(|s| s.trim().to_owned());
     if before.as_deref() == Some(current) {
         return;
@@ -107,9 +109,17 @@ pub fn note_version(profile: &Path, existed: bool) {
     }
 }
 
-/// Opens the window on What's new the first time the app shows after an update.
+/// The profile was just made: the window opens on Account with the app, for its name and pictures.
+pub fn show_account_first() {
+    ACCOUNT.store(true, Ordering::Relaxed);
+}
+
+/// Opens the window on Account for a new profile, or on What's new the first time the app shows after
+/// an update.
 pub fn show_whats_new(app: &AppHandle) {
-    if WHATS_NEW.swap(false, Ordering::Relaxed) {
+    if ACCOUNT.swap(false, Ordering::Relaxed) {
+        open_tab(app, "account");
+    } else if WHATS_NEW.swap(false, Ordering::Relaxed) {
         open_tab(app, "whats-new");
     }
 }
@@ -612,6 +622,7 @@ pub fn settings_action(webview: Webview, app: AppHandle, action: String) -> Resu
         }
         // The single-instance lock is released on exit, before the new process starts.
         "restart" => {
+            crate::profiles::resume();
             crate::stats::flush(&app);
             app.request_restart()
         }
@@ -733,6 +744,18 @@ pub async fn settings_fonts(webview: Webview, app: AppHandle, op: String, arg: V
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// The Account page (profiles.rs). `op`: `get`; `rename` ({name}), `image` ({kind: photo or banner, data:
+/// base64}), `image_clear` ({kind}) and `preset` ({id}, a built-in banner) for the profile in use; `startup`
+/// ({value}); `effect` ({value}); `create` ({name, copy}); `switch` ({id}: the app restarts in it); `delete`
+/// ({id}). Only the settings window may call it.
+#[tauri::command]
+pub async fn settings_profiles(webview: Webview, app: AppHandle, op: String, arg: Value) -> Result<Value, String> {
+    guard(&webview)?;
+    tauri::async_runtime::spawn_blocking(move || crate::profiles::command(&app, &op, &arg))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// The Extensions tab. `op`: `list`; `import` ({files: {path: base64}}, what the user picked; returns what the

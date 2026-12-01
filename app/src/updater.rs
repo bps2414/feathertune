@@ -27,21 +27,21 @@ pub struct Update {
     sha256: String,
 }
 
-/// Whether this exe is the installed one (in `profile`, the install folder).
-pub fn installed(profile: &Path) -> bool {
+/// Whether this exe is the installed one (in `root`, the install folder: `profiles::root`).
+pub fn installed(root: &Path) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let Some(dir) = exe.parent() else { return false };
-    if let (Ok(a), Ok(b)) = (std::fs::canonicalize(dir), std::fs::canonicalize(profile)) {
+    if let (Ok(a), Ok(b)) = (std::fs::canonicalize(dir), std::fs::canonicalize(root)) {
         return a == b;
     }
     let norm = |p: &Path| p.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
-    norm(dir).trim_end_matches('\\') == norm(profile).trim_end_matches('\\')
+    norm(dir).trim_end_matches('\\') == norm(root).trim_end_matches('\\')
 }
 
-/// Removes any installers left in `<profile>/update` by earlier runs when installed.
-pub fn cleanup(profile: &Path) {
-    if installed(profile) {
-        let _ = std::fs::remove_dir_all(profile.join("update"));
+/// Removes any installers left in `<root>/update` by earlier runs when installed.
+pub fn cleanup(root: &Path) {
+    if installed(root) {
+        let _ = std::fs::remove_dir_all(root.join("update"));
     }
 }
 
@@ -110,11 +110,11 @@ pub fn version(text: &str) -> Option<(u64, u64, u64)> {
     parts.next().is_none().then_some(v)
 }
 
-/// Downloads the installer into `<profile>/update/`, reporting progress (0..1, or `None` when the
+/// Downloads the installer into `<root>/update/`, reporting progress (0..1, or `None` when the
 /// size is unknown), checks its hash and starts it. On success the installer is running and will
 /// close this process: the caller exits. On error nothing was started.
-pub fn install(update: &Update, profile: &Path, mut progress: impl FnMut(Option<f32>)) -> Result<(), String> {
-    let dir = profile.join("update");
+pub fn install(update: &Update, root: &Path, mut progress: impl FnMut(Option<f32>)) -> Result<(), String> {
+    let dir = root.join("update");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let part = dir.join(format!("{}.part", update.name));
     let path = dir.join(&update.name);

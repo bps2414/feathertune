@@ -13,7 +13,21 @@
   ${If} $DeleteAppDataCheckboxState = 1
   ${AndIf} $UpdateMode <> 1
     SetShellVarContext current
-    ; WebView2 profile (sign-in), config.toml, Last.fm queue.
+    ; The same two credentials of each other profile: "<user>-<profile id>.<service>", the id being its
+    ; folder's name (profiles.rs credential_of).
+    FindFirst $0 $1 "$LOCALAPPDATA\feathertune\profiles\*.*"
+    ${DoWhile} $1 != ""
+      ${If} $1 != "."
+      ${AndIf} $1 != ".."
+        nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:lastfm-session-$1.feathertune'
+        Pop $2
+        nsExec::Exec '"$SYSDIR\cmdkey.exe" /delete:remote-key-$1.feathertune'
+        Pop $2
+      ${EndIf}
+      FindNext $0 $1
+    ${Loop}
+    FindClose $0
+    ; Every profile: the WebView2 data (sign-in), config.toml, Last.fm queue.
     RmDir /r "$LOCALAPPDATA\feathertune"
     ; Last.fm session key and remote device key: Credential Manager entries "<user>.<service>".
     ; Harmless if they do not exist.

@@ -47,6 +47,7 @@ Uma casca desktop leve para Windows de um player de música na web, escrita em R
 - Ícone na bandeja, fechar para a bandeja com memória reduzida, teclas de mídia e o flyout de mídia do Windows, atalhos globais, aviso de faixa enquanto escondido.
 - Anterior / play-pause / próxima na miniatura da barra de tarefas e progresso opcional da faixa no botão da barra.
 - Um menu da bandeja no visual do app, com a faixa e os controles, e um timer para dormir (pausa depois de 15 a 60 minutos ou no fim da faixa).
+- Perfis com foto e banner, escolhidos ao abrir o app: cada um tem sua conta, ajustes, plugins, Last.fm e histórico.
 - Botões de voltar e avançar na barra de título.
 - Volume preciso: a roda do mouse sobre o player muda o volume em 2% (10% com Shift), com teclas globais de volume opcionais.
 
@@ -104,7 +105,7 @@ cargo build --release
 
 ## Configuração
 
-`%LOCALAPPDATA%\feathertune\config.toml` (criado na primeira execução com a lista de plugins, fora do repositório; um arquivo que já existe mantém os valores escritos nele). A janela de configurações (engrenagem da barra de título, ou menu da bandeja > Configurações) edita tudo abaixo e mantém seus comentários; editar à mão também funciona. Tudo é opcional:
+`%LOCALAPPDATA%\feathertune\config.toml` (criado na primeira execução com a lista de plugins, fora do repositório; um arquivo que já existe mantém os valores escritos nele). Cada outro perfil tem o seu em `profiles\<id>\`. A janela de configurações (engrenagem da barra de título, ou menu da bandeja > Configurações) edita tudo abaixo e mantém seus comentários; editar à mão também funciona. Tudo é opcional:
 
 <details>
 <summary>Todas as opções, comentadas</summary>

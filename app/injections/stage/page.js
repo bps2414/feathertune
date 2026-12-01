@@ -704,6 +704,15 @@ const bboxOf = (rows, lh) => {
 // media session's largest. Each is tried in turn when the one before fails to load.
 const coverSources = () => [...new Set([st.v.artwork, st.v.artworkAlt, fallbackArtwork()].filter(Boolean))];
 
+const isYtimgHost = (url) => {
+  try {
+    const host = new URL(url).hostname;
+    return host === 'ytimg.com' || host.endsWith('.ytimg.com');
+  } catch {
+    return false;
+  }
+};
+
 const attachCoverImg = (container, srcs) => {
   container.replaceChildren();
   if (!srcs.length) return null;
@@ -717,7 +726,7 @@ const attachCoverImg = (container, srcs) => {
     if (img.naturalWidth > 0 && img.naturalHeight > 0) {
       const ratio = img.naturalWidth / img.naturalHeight;
       // 4:3 YouTube video thumbnails often bake top/bottom black letterbox bars into the JPEG.
-      if (src.includes('ytimg.com') && ratio >= 1.25 && ratio <= 1.42) img.classList.add('ft-crop-43');
+      if (isYtimgHost(src) && ratio >= 1.25 && ratio <= 1.42) img.classList.add('ft-crop-43');
     }
     img.classList.add('ft-loaded');
   };

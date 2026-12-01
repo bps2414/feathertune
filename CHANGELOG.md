@@ -2,6 +2,11 @@
 
 What changed in each release of feathertune. Installers are on the [releases page](https://github.com/bps2414/feathertune/releases). (pt-BR: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md))
 
+## 1.4.2 — 2026-11-30
+
+- **Check for updates from the settings:** the About page shows the version and a **Check for updates** button; when there is a newer one, **Update and restart** installs it and comes back in the same profile. It works with Launcher off too.
+- Not verified yet in the running app: a real update through the button (this is the first version that has it).
+
 ## 1.4.1 — 2026-11-30
 
 - **Your profile on the title bar:** the photo (or the initial) and the name of the profile in use, in a glass pill next to the app name, ringed in the album's color. Click it to open Account in the settings; it follows a new name or photo at once. In a narrow window the name goes first, then the pill.

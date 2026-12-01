@@ -196,6 +196,7 @@ fn main() {
             settings_window::settings_extensions,
             settings_window::settings_fonts,
             settings_window::settings_profiles,
+            settings_window::settings_update,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

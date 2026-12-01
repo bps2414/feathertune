@@ -983,6 +983,7 @@ const load = async () => {
       }
     }
     applyTheme(s.theme);
+    $('version').textContent = s.version;
     renderChangelog(s.changelog, s.updated_from);
     renderPlugins(s.plugins);
     loadRemote();
@@ -1758,6 +1759,38 @@ $('profile-new').addEventListener('submit', async (e) => {
   if (await profileOp('create', { name: $('profile-new-name').value, copy: $('profile-copy').checked })) {
     $('profile-new-name').value = '';
     $('profile-copy').checked = false;
+  }
+});
+
+// Updates (updater.rs), through settings_update: the button looks for one, and a second one installs it.
+let updateVersion = '';
+const updateStatus = (text) => { $('update-status').textContent = text; };
+$('update-check').addEventListener('click', async () => {
+  $('update-check').disabled = true;
+  $('update-install').hidden = true;
+  updateStatus(t('Checking for updates…'));
+  try {
+    const r = await invoke('settings_update', { op: 'check' });
+    updateVersion = r.version ?? '';
+    $('update-install').hidden = !(r.version && r.installable);
+    const found = r.version ? tf('Version {} is available.', r.version) : t('This is the newest version.');
+    const manual = r.version && !r.installable ? ` ${t('This copy was not installed, so it does not update itself.')}` : '';
+    updateStatus(found + manual);
+  } catch (err) {
+    updateStatus(tf('Could not check for updates: {}', String(err)));
+  }
+  $('update-check').disabled = false;
+});
+$('update-install').addEventListener('click', async () => {
+  $('update-check').disabled = $('update-install').disabled = true;
+  updateStatus(tf('Downloading version {}…', updateVersion));
+  try {
+    const r = await invoke('settings_update', { op: 'install' });
+    // The buttons stay off: the app is about to close.
+    updateStatus(tf('Installing version {}, feathertune will restart', r.version));
+  } catch (err) {
+    updateStatus(tf('The update failed: {}', String(err)));
+    $('update-check').disabled = $('update-install').disabled = false;
   }
 });
 

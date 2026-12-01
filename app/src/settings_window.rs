@@ -9,7 +9,7 @@
 //!   any webview but `settings`: the site cannot load, embed or fetch these pages.
 //! - `capabilities/settings-window.json` grants the `settings_*` commands (`settings_get`, `settings_set`,
 //!   `settings_action`, `settings_stats`, `settings_mix`, `settings_remote`, `settings_fonts`,
-//!   `settings_extensions`, `settings_profiles`) to the webview labelled `settings` and local origins only. The site webview
+//!   `settings_extensions`, `settings_profiles`, `settings_update`) to the webview labelled `settings` and local origins only. The site webview
 //!   is `site` with a remote origin, so it never matches; `capabilities/player-bridge.json` grants only the
 //!   site's read-only/sandboxed commands (`player_state`, `audio_facts`, `mix_open`, `ext_call`). Each
 //!   command also checks the caller's label itself.
@@ -269,6 +269,7 @@ pub fn settings_get(webview: Webview, app: AppHandle) -> Result<Value, String> {
     }
     let hex = |c: u32| format!("#{c:06x}");
     Ok(json!({
+        "version": env!("CARGO_PKG_VERSION"),
         "theme": theme.map(|t| json!({ "ink": hex(t.ink), "glows": t.glows.map(hex) })),
         "plugins": plugins,
         // null: English, the page's own text.
@@ -765,6 +766,44 @@ pub async fn settings_profiles(webview: Webview, app: AppHandle, op: String, arg
     tauri::async_runtime::spawn_blocking(move || crate::profiles::command(&app, &op, &arg))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// The About page's update row (updater.rs). `op`: `check` returns the newer `version` (null: none) and
+/// whether this copy can install it; `install` looks again, downloads and starts the installer, and the app
+/// exits (the installer starts it again, in this profile). The page only says when. Only the settings window
+/// may call it.
+#[tauri::command]
+pub async fn settings_update(webview: Webview, app: AppHandle, op: String) -> Result<Value, String> {
+    use crate::updater;
+
+    guard(&webview)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = crate::profiles::root();
+        let update = updater::check()?;
+        match op.as_str() {
+            "check" => {}
+            "install" => {
+                let update = update.as_ref().ok_or("no update")?;
+                if !updater::installed(&root) {
+                    return Err("not installed".into());
+                }
+                updater::install(update, &root, |_| {}).inspect_err(|e| {
+                    crate::diag::log("updater", format_args!("install failed: {e}"));
+                })?;
+                crate::profiles::resume();
+                crate::stats::flush(&app);
+                // The answer reaches the page first; the installer closes this process anyway.
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1200));
+                    app.exit(0);
+                });
+            }
+            _ => return Err("unknown operation".into()),
+        }
+        Ok(json!({ "version": update.map(|u| u.version), "installable": updater::installed(&root) }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// The Extensions tab. `op`: `list`; `import` ({files: {path: base64}}, what the user picked; returns what the

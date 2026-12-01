@@ -1,4 +1,4 @@
-//! Self-update for the launcher (splash.rs): asks GitHub for the latest release, downloads its
+//! Self-update for the launcher (splash.rs) and the settings window's About page: asks GitHub for the latest release, downloads its
 //! installer, checks the SHA-256 GitHub lists for the asset and runs it silently (`/S /R /UPDATE`:
 //! the NSIS installer closes this process, replaces the files and starts the app again).
 //!
@@ -11,10 +11,13 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+
+use crate::i18n::t;
 
 const LATEST: &str = "https://api.github.com/repos/bps2414/feathertune/releases/latest";
 const DOWNLOADS: &str = "https://github.com/bps2414/feathertune/releases/download/";
@@ -113,7 +116,20 @@ pub fn version(text: &str) -> Option<(u64, u64, u64)> {
 /// Downloads the installer into `<root>/update/`, reporting progress (0..1, or `None` when the
 /// size is unknown), checks its hash and starts it. On success the installer is running and will
 /// close this process: the caller exits. On error nothing was started.
-pub fn install(update: &Update, root: &Path, mut progress: impl FnMut(Option<f32>)) -> Result<(), String> {
+pub fn install(update: &Update, root: &Path, progress: impl FnMut(Option<f32>)) -> Result<(), String> {
+    // The start screen and the settings window use the same files. Once the installer runs, no other starts.
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return Err(t("An update is already being installed.").into());
+    }
+    let result = download_and_start(update, root, progress);
+    if result.is_err() {
+        BUSY.store(false, Ordering::SeqCst);
+    }
+    result
+}
+
+fn download_and_start(update: &Update, root: &Path, mut progress: impl FnMut(Option<f32>)) -> Result<(), String> {
     let dir = root.join("update");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let part = dir.join(format!("{}.part", update.name));

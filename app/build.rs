@@ -17,6 +17,7 @@ fn main() {
         "settings_extensions",
         "settings_fonts",
         "settings_profiles",
+        "settings_update",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest)).expect("tauri-build failed");
 }

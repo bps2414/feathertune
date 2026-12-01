@@ -3,3 +3,8 @@ allowBuilds:
   '@parcel/watcher': false
   unrs-resolver: false
   esbuild: false
+# Security fixes for build tools Expo still pins to older versions.
+overrides:
+  cross-spawn@7: ^7.1.0
+  glob@13: ^13.0.7
+  node-forge@1: ^1.4.3

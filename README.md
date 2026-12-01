@@ -61,7 +61,7 @@ A lightweight Windows desktop shell for a web music player, written in Rust with
 
 **Lyrics**
 - Time-synced lyrics in the site's Lyrics tab from four open sources (Better Lyrics, Unison, lrcmux, LRCLIB), preferring lyrics timed word by word: lines and words light up as they are sung (word times are estimated from the song's pace when no source has them), cross-fade into each other, and the list scrolls slowly in time with the song.
-- Immersive lyrics and themes: a distraction-free cover-and-lyrics view (in the window or full screen, `I` / `F` / `Esc`) with six visual themes (`feathertune`, `Bloom`, `Velvet`, `Spark`, `Turntable` with a record and tonearm, `Sleeve` full-bleed cover); the bar hides while the mouse rests; steps aside at once for ads.
+- Immersive lyrics and themes: a distraction-free cover-and-lyrics view (in the window or full screen, `I` / `F` / `Esc`) with six visual themes (`feathertune`, `Bloom`, `Velvet`, `Spark`, `Turntable` with a spinning record, `Sleeve` full-bleed cover); the bar hides while the mouse rests; steps aside at once for ads.
 - Lyrics translation: a line-by-line translation under each lyric line (into Windows' language by default), the source's own when it has one, else a machine translation made for lyrics; also on the floating lyrics and the mini player.
 - Floating lyrics: the current line over the desktop, click-through, word by word when the lyrics have word times.
 - Share lyrics as a picture card, from a title bar button: pick any lines (skip the ones you don't want), choose a look, copy or save it.

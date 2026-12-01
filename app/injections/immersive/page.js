@@ -22,10 +22,6 @@ const IDLE_MS = 2500;
 const OPENING_MS = 2000;
 const SWITCH_MS = 180;
 const SVG_NS = 'http://www.w3.org/2000/svg';
-// The tonearm's angles (degrees; the geometry is in style.css): resting, first groove, last groove.
-const ARM_REST = -14;
-const ARM_START = -1;
-const ARM_END = 28.7;
 // Read at each use: the script runs before the page has its <html>.
 const html = () => document.documentElement;
 
@@ -112,7 +108,6 @@ let pointer = { x: -1, y: -1 };
 let lastArt = '';
 let lastTitle = '';
 let lastArtist = '';
-let lastArm = NaN;
 
 const el = (tag, className, text) => {
   const n = document.createElement(tag);
@@ -216,7 +211,7 @@ const shade = el('div', '');
 shade.id = 'feathertune-immersive-shade';
 shade.setAttribute('aria-hidden', 'true');
 
-// 2. Artwork stage: the record (Turntable only), the cover (two pictures that cross-fade), the tonearm
+// 2. Artwork stage: the record (Turntable only), the cover (two pictures that cross-fade)
 //    and the track's title and artist, the only place that shows them.
 const artStage = el('div', '');
 artStage.id = 'feathertune-immersive-art';
@@ -240,16 +235,12 @@ const vinylLabel = picture('ft-vinyl-label');
 vinylDisc.append(vinylLabel, el('div', 'ft-vinyl-hole'));
 vinyl.append(vinylDisc, el('div', 'ft-vinyl-sheen'));
 
-const armBase = el('div', 'ft-arm-base');
-const arm = el('div', 'ft-arm');
-arm.append(el('div', 'ft-arm-rod'), el('div', 'ft-arm-head'));
-
 const artMeta = el('div', 'ft-art-meta');
 const artTitle = el('div', 'ft-art-title');
 const artArtist = el('div', 'ft-art-artist');
 artMeta.append(artTitle, artArtist);
 
-artStage.append(vinyl, artFrame, armBase, arm, artMeta);
+artStage.append(vinyl, artFrame, artMeta);
 
 // 3. The button in the player bar, next to the site's own.
 const enterBtn = el('button', 'ft-imm-enter');
@@ -399,7 +390,6 @@ const applyTheme = () => {
   if (config.enabled && !config.paused) html().setAttribute('data-feathertune-lyrics-theme', activeTheme);
   loadThemeFont();
   syncLabels();
-  syncArm(true);
   if (active) notifyLyricsRelayout();
 };
 
@@ -469,27 +459,11 @@ const syncTrackUi = () => {
   html().toggleAttribute('data-feathertune-immersive-no-lyrics', active && (!box || box.hidden));
 };
 
-// The tonearm follows the song; it moves only when the angle changed enough to see.
-const syncArm = (force) => {
-  if (!active || activeTheme !== 'turntable') return;
-  const v = media();
-  let angle = ARM_REST;
-  if (v && !v.paused) {
-    const total = feathertune.clock.duration(v);
-    const share = total > 0 ? Math.min(1, feathertune.clock.time(v) / total) : 0;
-    angle = ARM_START + (ARM_END - ARM_START) * share;
-  }
-  if (!force && Math.abs(angle - lastArm) < 0.15) return;
-  lastArm = angle;
-  arm.style.transform = `rotate(${angle.toFixed(2)}deg)`;
-};
-
 const syncMotion = () => {
   const v = media();
   const paused = !v || v.paused;
   artStage.classList.toggle('ft-paused', paused);
   html().toggleAttribute('data-feathertune-immersive-still', active && (paused || document.hidden || !document.hasFocus()));
-  syncArm(false);
 };
 
 // The player bar's height (72 px in the window, more in full screen).
@@ -608,7 +582,6 @@ const applyState = () => {
   if (changed) {
     syncLabels();
     if (active) {
-      syncArm(true);
       wake();
       notifyLyricsRelayout();
     }
@@ -766,7 +739,6 @@ document.addEventListener(
     if (!config.enabled || config.paused || !(active || wanted || hiddenByAd)) return;
     const { art, title, artist } = readTrack();
     if (art !== lastArt || title !== lastTitle || artist !== lastArtist) syncTrackUi();
-    syncArm(false);
     if (adShowing() !== hiddenByAd) applyState();
   },
   true,

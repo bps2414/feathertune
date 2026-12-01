@@ -2,6 +2,11 @@
 
 O que mudou em cada versão do feathertune. Os instaladores estão na [página de releases](https://github.com/bps2414/feathertune/releases). (English: [CHANGELOG.md](CHANGELOG.md))
 
+## 1.6.1 — 2026-12-01
+
+- **Vinil sem o braço:** o tema agora mostra só a capa e o disco girando.
+- Ainda não conferido no app rodando: o tema neste build.
+
 ## 1.6.0 — 2026-12-01
 
 - **Letras imersivas:** um visual limpo só com a capa, a letra sincronizada e a barra do player, na janela ou em tela cheia. Abra pelo botão novo na barra do player ou com `I`, use `F` para a tela cheia e `Esc` para sair; a barra some com o mouse parado, e o modo sai da frente na hora durante um anúncio.

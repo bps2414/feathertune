@@ -576,9 +576,7 @@ html[data-feathertune-immersive-switching] ytmusic-player-page ytmusic-tab-rende
   opacity: 1;
 }
 
-.ft-vinyl,
-.ft-arm,
-.ft-arm-base {
+.ft-vinyl {
   display: none;
 }
 
@@ -946,10 +944,8 @@ html[data-feathertune-immersive][data-feathertune-lyrics-theme='spark'] .ft-art-
   flex: 1;
 }
 
-/* --- 5. Turntable: the record out of its sleeve, spinning, with a tonearm that follows the song ---
-   Everything is measured on a 174 x 100 stage: a 100 sleeve, a disc of 96 centered at (114, 50) and an
-   arm of 50 that turns about (158, 4). At -1 degrees its needle is on the first groove (45 from the
-   center), at 28.7 on the last one (20), at -14 off the record (page.js sets the angle). */
+/* --- 5. Turntable: the record out of its sleeve, spinning ---
+   Everything is measured on a 174 x 100 stage: a 100 sleeve and a disc of 96 centered at (114, 50). */
 html[data-feathertune-immersive][data-feathertune-lyrics-theme='turntable'] {
   --ft-cover: max(200px, min(46vw, (100vh - 2 * (var(--ft-bar, 72px) + 104px)) * 1.74, 920px));
   --ft-lyr: min(37vw, 740px);
@@ -1045,54 +1041,6 @@ html[data-feathertune-light] .ft-vinyl-disc {
     rgba(255, 255, 255, 0.1) 212deg,
     transparent 244deg
   );
-}
-
-html[data-feathertune-immersive][data-feathertune-lyrics-theme='turntable'] .ft-arm-base {
-  display: block;
-  position: absolute;
-  z-index: 2;
-  left: calc(90.8% - 2.6%);
-  top: -0.5%;
-  width: 5.2%;
-  aspect-ratio: 1 / 1;
-  border-radius: 50%;
-  background: radial-gradient(circle at 36% 30%, #e9e9ee 0%, #a5a5ad 34%, #54545c 70%, #34343a 100%);
-  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.5);
-}
-
-html[data-feathertune-immersive][data-feathertune-lyrics-theme='turntable'] .ft-arm {
-  display: block;
-  position: absolute;
-  z-index: 3;
-  left: 90.8%;
-  top: 4%;
-  width: 0;
-  height: 50%;
-  transform: rotate(-14deg);
-  transform-origin: 0 0;
-  transition: transform 0.9s cubic-bezier(0.3, 0.7, 0.2, 1);
-}
-
-.ft-arm-rod {
-  position: absolute;
-  left: -2.5px;
-  top: 0;
-  width: 5px;
-  height: 100%;
-  border-radius: 3px;
-  background: linear-gradient(to right, #8d8d95, #f2f2f5 45%, #85858c);
-  box-shadow: 6px 8px 10px rgba(0, 0, 0, 0.3);
-}
-
-.ft-arm-head {
-  position: absolute;
-  left: -7px;
-  bottom: -2%;
-  width: 14px;
-  height: 11%;
-  border-radius: 3px;
-  background: linear-gradient(to right, #1a1a1e, #3a3a42);
-  transform: rotate(14deg);
 }
 
 html[data-feathertune-immersive][data-feathertune-lyrics-theme='turntable'] .ft-art-meta {
@@ -1224,9 +1172,7 @@ html[data-feathertune-immersive][data-feathertune-lyrics-theme='sleeve'] .ft-art
   }
 
   html[data-feathertune-immersive][data-feathertune-lyrics-theme] .ft-art-frame::after,
-  html[data-feathertune-immersive][data-feathertune-lyrics-theme] .ft-vinyl,
-  html[data-feathertune-immersive][data-feathertune-lyrics-theme] .ft-arm,
-  html[data-feathertune-immersive][data-feathertune-lyrics-theme] .ft-arm-base {
+  html[data-feathertune-immersive][data-feathertune-lyrics-theme] .ft-vinyl {
     display: none;
   }
 

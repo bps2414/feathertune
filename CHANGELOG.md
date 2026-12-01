@@ -2,6 +2,11 @@
 
 What changed in each release of feathertune. Installers are on the [releases page](https://github.com/bps2414/feathertune/releases). (pt-BR: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md))
 
+## 1.6.1 — 2026-12-01
+
+- **Turntable without the tonearm:** the theme now shows only the cover and the spinning record.
+- Not verified yet in the running app: the theme on this build.
+
 ## 1.6.0 — 2026-12-01
 
 - **Immersive lyrics:** a clean view with only the cover, the synced lyrics and the player bar, in the window or in full screen. Open it from the new button in the player bar or with `I`, use `F` for full screen and `Esc` to leave; the bar hides while the mouse rests, and the view steps aside at once while an ad plays.

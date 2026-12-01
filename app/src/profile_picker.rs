@@ -371,7 +371,7 @@ fn bitmap(c: &gfx::Canvas, width: u32, height: u32, pixels: &[u8]) -> Option<ID2
     unsafe { c.target.CreateBitmap(size, Some(pixels.as_ptr() as _), width * 4, &props).ok() }
 }
 
-fn bitmap_brush(c: &gfx::Canvas, width: u32, height: u32, pixels: &[u8]) -> Option<ID2D1BitmapBrush> {
+pub fn bitmap_brush(c: &gfx::Canvas, width: u32, height: u32, pixels: &[u8]) -> Option<ID2D1BitmapBrush> {
     let bitmap = bitmap(c, width, height, pixels)?;
     unsafe { c.target.CreateBitmapBrush(&bitmap, None, None).ok() }
 }

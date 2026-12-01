@@ -2,6 +2,11 @@
 
 What changed in each release of feathertune. Installers are on the [releases page](https://github.com/bps2414/feathertune/releases). (pt-BR: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md))
 
+## 1.4.1 — 2026-11-30
+
+- **Your profile on the title bar:** the photo (or the initial) and the name of the profile in use, in a glass pill next to the app name, ringed in the album's color. Click it to open Account in the settings; it follows a new name or photo at once. In a narrow window the name goes first, then the pill.
+- Not verified yet in the running app: how it looks on light covers, with a long name, at 150% scaling and in a narrow window.
+
 ## 1.4.0 — 2026-11-30
 
 - **Profiles:** each one has its own account, settings, plugins, extensions, Last.fm, history, paired phones and window position. What you have today becomes the original profile, untouched; make others in the new **Account** page of the settings, from scratch or copying only the settings. Up to 8; they are kept apart, not protected by a password.

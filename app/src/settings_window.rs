@@ -14,8 +14,9 @@
 //!   site's read-only/sandboxed commands (`player_state`, `audio_facts`, `mix_open`, `ext_call`). Each
 //!   command also checks the caller's label itself.
 //! - The settings window gets no other permission (no core window, event or webview API), and no
-//!   command here evaluates script in, or sends data to, the site webview. The one script Rust runs in
-//!   the settings window itself is fixed text that tells its Remote section to ask again (`remote_changed`).
+//!   command here evaluates script in, or sends data to, the site webview. The scripts Rust runs in the
+//!   settings window itself are fixed texts: its Remote section asks again (`remote_changed`), it shows
+//!   Account (`open_account`).
 //! - It can only navigate within the scheme; its CSP allows our own files and IPC only.
 
 use std::borrow::Cow;
@@ -127,6 +128,14 @@ pub fn show_whats_new(app: &AppHandle) {
 /// Opens the window, or brings it to the front.
 pub fn open(app: &AppHandle) {
     open_tab(app, "");
+}
+
+/// Opens the window on Account, also when it is open on another page.
+pub fn open_account(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(LABEL) {
+        let _ = w.eval("window.dispatchEvent(new Event('show-account'))");
+    }
+    open_tab(app, "account");
 }
 
 /// `tab`: the one to start on (a `data-tab` of index.html), only when the window is not open yet.

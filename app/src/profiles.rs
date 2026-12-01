@@ -545,6 +545,31 @@ pub fn photo(root: &Path, id: &str, side: u32) -> Option<Vec<u8>> {
     artwork::cover(&bytes, side, side).map_err(|e| eprintln!("profile photo: {e}")).ok()
 }
 
+/// The profile in use, as the title bar shows it.
+pub struct Badge {
+    pub name: String,
+    /// Behind the initial, when there is no photo.
+    pub color: u32,
+    /// `side` × `side`, premultiplied BGRA.
+    pub photo: Option<Vec<u8>>,
+    pub side: u32,
+}
+
+impl Badge {
+    pub fn initial(&self) -> String {
+        self.name.chars().take(1).flat_map(char::to_uppercase).collect()
+    }
+}
+
+/// The profile in use with its photo at `side` pixels. Worker thread.
+pub fn badge(side: u32) -> Badge {
+    let root = root();
+    let list = load(&root);
+    let (name, hue) = list.get(current()).map_or((String::new(), HUES[0]), |p| (p.title(), p.hue));
+    let color = album_color::hue_ramp(f32::from(hue))[1];
+    Badge { name, color, photo: photo(&root, current(), side), side }
+}
+
 /// Stores a picture of the profile in `dir`, decoded and written again as PNG.
 fn set_image(dir: &Path, kind: &str, bytes: &[u8]) -> Result<(), String> {
     let (file, w, h) = match kind {
@@ -716,6 +741,9 @@ pub fn command(app: &AppHandle, op: &str, arg: &Value) -> Result<Value, String> 
         }
         "delete" => delete(app, &root, field("id")?)?,
         _ => return Err("unknown operation".into()),
+    }
+    if matches!(op, "rename" | "image" | "image_clear") {
+        crate::titlebar::load_profile();
     }
     Ok(view(&root))
 }

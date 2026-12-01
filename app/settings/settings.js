@@ -105,6 +105,12 @@ $('search').nextElementSibling.addEventListener('keydown', (e) => {
   if (tabs.some((t) => t.dataset.tab === hash)) showTab(hash);
 }
 
+// The profile on the title bar was clicked while this window was open.
+window.addEventListener('show-account', () => {
+  clearSearch();
+  showTab('account');
+});
+
 // Search: the rows of every page whose text (with the plugins' details) has the query, under their page's
 // title; empty, back to the current page. A row is a child of a group; a page without groups (stats,
 // extensions) shows only when its title matches. Search hides with the `nomatch` class, so it never

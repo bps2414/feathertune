@@ -16,6 +16,10 @@
 //!   WebView2's own `GoBack`/`GoForward` (no command on the page), are dimmed and inert when there is
 //!   nowhere to go (`CanGoBack`/`CanGoForward`, updated on `HistoryChanged`, which repaints only the
 //!   two buttons), and appear or vanish at once with the switch, moving the app name.
+//! - Right of the app name, a pill with the photo and the name of the profile in use (profiles.rs) opens the
+//!   settings on Account. Its photo's ring takes the theme's first glow. It is loaded on a worker thread
+//!   (`load_profile`: at the start, when it changes and on a new DPI); in a narrow window the name goes first,
+//!   then the pill.
 //! - The caption buttons are clicked on the non-client mouse messages, which are not passed on:
 //!   DefWindowProc would draw the classic buttons over the strip.
 //! - Sizes are DIPs scaled by the window's DPI; colors follow the system light/dark setting and, with
@@ -49,10 +53,13 @@ use webview2_com::{
     AcceleratorKeyPressedEventHandler, ContainsFullScreenElementChangedEventHandler, HistoryChangedEventHandler,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct2D::{ID2D1LinearGradientBrush, ID2D1SolidColorBrush};
+use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Direct2D::{
+    D2D1_ROUNDED_RECT, ID2D1BitmapBrush, ID2D1LinearGradientBrush, ID2D1SolidColorBrush,
+};
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_RANGE, IDWriteTextFormat, IDWriteTextLayout,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_METRICS, DWRITE_TEXT_RANGE, IDWriteTextFormat, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
@@ -70,6 +77,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::gfx::{self, ICON_FONT, WM_MOUSELEAVE, point, rect};
 use crate::player::{Event, Player, State};
 use crate::settings::Live;
+use crate::{profile_picker, profiles};
 
 /// Strip height and button width, in DIPs (the Windows 11 caption metrics).
 pub const HEIGHT: f32 = 32.0;
@@ -82,6 +90,14 @@ const NAME_LEFT: f32 = 12.0;
 /// The back and forward buttons: width, and where the first one starts.
 const NAV: f32 = 34.0;
 const NAV_LEFT: f32 = 6.0;
+/// The profile pill: its gap after the app name, its top and bottom margin, the photo in it and the widest
+/// name.
+const CHIP_GAP: f32 = 14.0;
+const CHIP_TOP: f32 = 4.0;
+const CHIP_PHOTO: f32 = 18.0;
+const CHIP_NAME: f32 = 130.0;
+/// What the pill must leave free for the track, or its name goes.
+const CHIP_ROOM: f32 = 200.0;
 const SUBCLASS_ID: usize = 0xfea7;
 /// Posted by the player thread when the track changed.
 const WM_TRACK: u32 = WM_APP + 2;
@@ -93,6 +109,10 @@ const WM_RELAYOUT: u32 = WM_APP + 4;
 const WM_NAV: u32 = WM_APP + 5;
 /// Posted when a window minimized during the stage is back: it leaves fullscreen.
 const WM_LEAVE_FULLSCREEN: u32 = WM_APP + 6;
+/// Posted when the profile's name and photo were loaded.
+const WM_PROFILE: u32 = WM_APP + 7;
+/// The last ones loaded.
+static PROFILE: Mutex<Option<profiles::Badge>> = Mutex::new(None);
 /// The window was minimized with the stage open (see WM_SIZE).
 static LEAVE_ON_RESTORE: AtomicBool = AtomicBool::new(false);
 const TIMER: usize = 0xfea8;
@@ -115,6 +135,7 @@ static CAN_FORWARD: AtomicBool = AtomicBool::new(false);
 static FULLSCREEN: AtomicBool = AtomicBool::new(false);
 /// The main window, for `set_lyrics`.
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
+const APP_NAME: &str = "feathertune";
 const NAME_FONT: &str = "Segoe UI Variable Display";
 const TRACK_FONT: &str = "Segoe UI Variable Text";
 
@@ -204,6 +225,8 @@ struct Brushes {
     sheen: ID2D1LinearGradientBrush,
     /// The artist's color in the track line (a drawing effect of its layout).
     dim: ID2D1SolidColorBrush,
+    /// The ring of the profile's photo.
+    ring: ID2D1SolidColorBrush,
 }
 
 impl Brushes {
@@ -211,8 +234,63 @@ impl Brushes {
         let sheen = if dark { 0.10 } else { 0.45 };
         let sheen =
             c.linear(point(0.0, 0.0), point(0.0, HEIGHT * 0.55), gfx::rgba(0xffffff, sheen), gfx::rgba(0xffffff, 0.0))?;
-        Some(Brushes { generation: c.generation, dark, sheen, dim: c.solid(gfx::rgb(0))? })
+        let (dim, ring) = (c.solid(gfx::rgb(0))?, c.solid(gfx::rgb(0))?);
+        Some(Brushes { generation: c.generation, dark, sheen, dim, ring })
     }
+}
+
+/// The profile pill, made when the profile is loaded.
+struct Chip {
+    badge: profiles::Badge,
+    name: IDWriteTextLayout,
+    name_width: f32,
+    /// The photo, with the generation of the target it was made on.
+    photo: Option<(u32, ID2D1BitmapBrush)>,
+}
+
+impl Chip {
+    fn new(format: &IDWriteTextFormat, badge: profiles::Badge) -> Option<Chip> {
+        let name = gfx::text_layout(&badge.name, format, CHIP_NAME, HEIGHT).ok()?;
+        let name_width = text_width(&name).min(CHIP_NAME);
+        Some(Chip { badge, name, name_width, photo: None })
+    }
+
+    /// Where the pill goes, between the app name (which ends at `left`) and the buttons (from `right`), and
+    /// whether the name fits in it. `None`: no room.
+    fn place(&self, left: f32, right: f32) -> Option<(D2D_RECT_F, bool)> {
+        let left = left + CHIP_GAP;
+        let height = HEIGHT - 2.0 * CHIP_TOP;
+        let full = left + height + 4.0 + self.name_width + 11.0;
+        let (end, named) = if right - full >= CHIP_ROOM { (full, true) } else { (left + height, false) };
+        (end + 8.0 <= right).then(|| (rect(left, CHIP_TOP, end, HEIGHT - CHIP_TOP), named))
+    }
+}
+
+fn text_width(layout: &IDWriteTextLayout) -> f32 {
+    let mut metrics = DWRITE_TEXT_METRICS::default();
+    match unsafe { layout.GetMetrics(&mut metrics) } {
+        Ok(()) => metrics.widthIncludingTrailingWhitespace.ceil(),
+        Err(_) => 0.0,
+    }
+}
+
+/// Loads the profile's name and photo for the pill, on a worker thread (the photo is decoded with WIC).
+pub fn load_profile() {
+    let hwnd = WINDOW.load(Ordering::Relaxed);
+    if hwnd == 0 {
+        return;
+    }
+    std::thread::spawn(move || {
+        // One at a time, so the last to read is the last to be shown.
+        static LOADING: Mutex<()> = Mutex::new(());
+        let _guard = LOADING.lock().unwrap_or_else(|e| e.into_inner());
+        let side = (CHIP_PHOTO * gfx::scale(HWND(hwnd as _))).round().max(1.0) as u32;
+        let badge = profiles::badge(side);
+        *PROFILE.lock().unwrap_or_else(|e| e.into_inner()) = Some(badge);
+        unsafe {
+            let _ = PostMessageW(Some(HWND(hwnd as _)), WM_PROFILE, WPARAM(0), LPARAM(0));
+        }
+    });
 }
 
 /// The current track line, kept until the track, the width or the brushes change.
@@ -223,17 +301,16 @@ struct TrackLine {
 }
 
 impl TrackLine {
-    /// The title in semibold, then the artist dimmed, centered between the app name and the caption
-    /// buttons. None while nothing plays or the window is too narrow.
+    /// The title in semibold, then the artist dimmed, centered between `left` (after the app name and the
+    /// profile) and `right` (before the buttons). None while nothing plays or the window is too narrow.
     fn new(
         format: &IDWriteTextFormat,
         title: &str,
         artist: &str,
-        width: f32,
-        mini: bool,
+        left: f32,
+        right: f32,
         dim: &ID2D1SolidColorBrush,
     ) -> Option<Self> {
-        let (left, right) = (name_left() + 150.0, first_button_left(width, mini) - 24.0);
         if title.is_empty() || right - left < 80.0 {
             return None;
         }
@@ -257,6 +334,8 @@ impl TrackLine {
 enum Button {
     Back,
     Forward,
+    /// The profile pill, placed on its own (`Chip::place`): it is not in `BUTTONS`.
+    Profile,
     Share,
     Stage,
     Game,
@@ -292,6 +371,11 @@ struct TitleBar {
     /// Bumped when `brushes` is rebuilt (the track line holds one of them).
     brushes_id: u32,
     line: Option<TrackLine>,
+    /// The width of the app name.
+    name_width: f32,
+    chip: Option<Chip>,
+    chip_name: IDWriteTextFormat,
+    initial: IDWriteTextFormat,
     active: bool,
     hover: Option<Button>,
     pressed: Option<Button>,
@@ -344,11 +428,14 @@ pub fn install(app: &AppHandle, window: &Window, site: &Webview) -> tauri::Resul
             gfx::text_format(TRACK_FONT, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER),
             gfx::text_format(ICON_FONT, 10.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER),
             gfx::text_format(ICON_FONT, 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER),
+            gfx::text_format(TRACK_FONT, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING),
+            gfx::text_format(NAME_FONT, 10.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER),
         );
-        let (Ok(name), Ok(track), Ok(icons), Ok(big_icons)) = formats else {
+        let (Ok(name), Ok(track), Ok(icons), Ok(big_icons), Ok(chip_name), Ok(initial)) = formats else {
             eprintln!("title bar: DirectWrite unavailable");
             return;
         };
+        let name_width = gfx::text_layout(APP_NAME, &name, 200.0, HEIGHT).map_or(140.0, |l| text_width(&l));
         let controller = wv.controller();
         let bar = Box::new(RefCell::new(TitleBar {
             window,
@@ -369,6 +456,10 @@ pub fn install(app: &AppHandle, window: &Window, site: &Webview) -> tauri::Resul
             glows: gfx::GlowSets::default(),
             brushes_id: 0,
             line: None,
+            name_width,
+            chip: None,
+            chip_name,
+            initial,
             active: true,
             hover: None,
             pressed: None,
@@ -385,6 +476,7 @@ pub fn install(app: &AppHandle, window: &Window, site: &Webview) -> tauri::Resul
                 return;
             }
             relayout_controller(&controller, hwnd);
+            load_profile();
             // The player's fullscreen button: without this the page fills only the webview, and if it
             // never gets its Esc the bar of the player stays hidden.
             if let Ok(core) = controller.CoreWebView2() {
@@ -579,6 +671,7 @@ fn click(hwnd: HWND, window: &Window, controller: &ICoreWebView2Controller, butt
         Button::Back if CAN_BACK.load(Ordering::Relaxed) => history(true),
         Button::Forward if CAN_FORWARD.load(Ordering::Relaxed) => history(false),
         Button::Back | Button::Forward => {}
+        Button::Profile => crate::settings_window::open_account(window.app_handle()),
         Button::Share => crate::share_lyrics::open(window.app_handle()),
         Button::Stage => crate::stage::open(window.app_handle()),
         Button::Game => crate::game_mode::toggle(window.app_handle()),
@@ -605,10 +698,24 @@ impl TitleBar {
             return None;
         }
         let mini = self.mini_shown();
+        if self.place_chip(width, mini).is_some_and(|(r, _)| (r.left..r.right).contains(&x)) {
+            return Some(Button::Profile);
+        }
         BUTTONS.into_iter().filter(|b| shown(*b, mini)).find(|b| {
             let left = button_left(*b, width, mini);
             (left..left + button_width(*b)).contains(&x)
         })
+    }
+
+    fn place_chip(&self, width: f32, mini: bool) -> Option<(D2D_RECT_F, bool)> {
+        self.chip.as_ref()?.place(name_left() + self.name_width, first_button_left(width, mini))
+    }
+
+    /// The profile was loaded.
+    fn profile_loaded(&mut self) {
+        if let Some(badge) = PROFILE.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            self.chip = Chip::new(&self.chip_name, badge);
+        }
     }
 
     fn set_hover(&mut self, hwnd: HWND, hover: Option<Button>, nonclient: bool) {
@@ -726,6 +833,10 @@ impl TitleBar {
             let now = self.now.lock().unwrap();
             (now.title.clone(), now.artist.clone())
         };
+        let placed = self.place_chip(width, mini);
+        let active = self.active;
+        let accent = gfx::rgb(gfx::lerp_color(from.glows[0], to.glows[0], themes.t));
+        let (chip, initial) = (&mut self.chip, &self.initial);
         let (name, icons, big_icons, track) = (&self.name, &self.icons, &self.big_icons, &self.track);
         let (brushes, brushes_id, line) = (&mut self.brushes, &mut self.brushes_id, &mut self.line);
         let sets = &mut self.glows;
@@ -801,14 +912,64 @@ impl TitleBar {
                     Button::Maximize if maximized => "\u{e923}",
                     Button::Maximize => "\u{e922}",
                     Button::Close => "\u{e8bb}",
+                    // Drawn below.
+                    Button::Profile => "",
                 };
                 c.text(icon, if ours(button) { big_icons } else { icons }, r, glyph);
             }
             let name_left = name_left();
-            c.text("feathertune", name, rect(name_left, 0.0, name_left + 140.0, HEIGHT), text);
-            let key = (title, artist, first_button_left(width, mini).to_bits(), *brushes_id, name_left.to_bits());
+            c.text(APP_NAME, name, rect(name_left, 0.0, name_left + 140.0, HEIGHT), text);
+            // The profile: a glass pill with its photo, ringed in the theme's color, and its name.
+            if let (Some(chip), Some((r, named))) = (chip.as_mut(), placed) {
+                let alpha = match () {
+                    _ if pressed == Some(Button::Profile) => 0.1,
+                    _ if hover == Some(Button::Profile) => 0.2,
+                    _ => 0.1,
+                };
+                let radius = (r.bottom - r.top) / 2.0;
+                c.pill(r, radius, gfx::with_alpha(full, if active { alpha } else { alpha * 0.6 }));
+                let left = r.left + radius - CHIP_PHOTO / 2.0;
+                let top = (HEIGHT - CHIP_PHOTO) / 2.0;
+                let photo = rect(left, top, left + CHIP_PHOTO, top + CHIP_PHOTO);
+                let circle = |r: D2D_RECT_F| {
+                    let radius = (r.right - r.left) / 2.0;
+                    D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius }
+                };
+                if chip.photo.as_ref().is_none_or(|(generation, _)| *generation != c.generation) {
+                    let made = chip.badge.photo.as_ref();
+                    chip.photo = made
+                        .and_then(|p| profile_picker::bitmap_brush(c, chip.badge.side, chip.badge.side, p))
+                        .map(|brush| (c.generation, brush));
+                }
+                let opacity = if active { 1.0 } else { 0.55 };
+                if let Some((_, brush)) = &chip.photo {
+                    gfx::cover_brush(brush, chip.badge.side, chip.badge.side, photo);
+                    unsafe {
+                        brush.SetOpacity(opacity);
+                        c.target.FillRoundedRectangle(&circle(photo), brush);
+                    }
+                } else {
+                    c.pill(photo, CHIP_PHOTO / 2.0, gfx::rgba(chip.badge.color, opacity));
+                    c.text(&chip.badge.initial(), initial, photo, gfx::rgba(0xffffff, opacity));
+                }
+                let ring = rect(photo.left - 1.0, photo.top - 1.0, photo.right + 1.0, photo.bottom + 1.0);
+                unsafe {
+                    b.ring.SetColor(&gfx::with_alpha(accent, opacity));
+                    c.target.DrawRoundedRectangle(&circle(ring), &b.ring, 1.5, None);
+                }
+                if named {
+                    c.layout(&chip.name, point(r.left + 2.0 * radius + 4.0, 0.0), text);
+                }
+            }
+            let track_left = match placed {
+                Some((r, _)) => (r.right + 16.0).max(name_left + 150.0),
+                None => name_left + 150.0,
+            };
+            let track_right = first_button_left(width, mini) - 24.0;
+            let key = (title, artist, track_right.to_bits(), *brushes_id, track_left.to_bits());
             if line.as_ref().is_none_or(|l| l.key != key) {
-                *line = TrackLine::new(track, &key.0, &key.1, width, mini, &b.dim).map(|l| TrackLine { key, ..l });
+                *line = TrackLine::new(track, &key.0, &key.1, track_left, track_right, &b.dim)
+                    .map(|l| TrackLine { key, ..l });
             }
             if let Some(l) = line.as_ref() {
                 unsafe { b.dim.SetColor(&gfx::with_alpha(text, 0.6)) };
@@ -840,6 +1001,7 @@ fn ours(b: Button) -> bool {
         b,
         Button::Back
             | Button::Forward
+            | Button::Profile
             | Button::Share
             | Button::Stage
             | Button::Game
@@ -902,6 +1064,8 @@ fn button_left(b: Button, width: f32, mini: bool) -> f32 {
     match b {
         Button::Back => NAV_LEFT,
         Button::Forward => NAV_LEFT + NAV,
+        // Not asked: `Chip::place` has it.
+        Button::Profile => name_left(),
         // Each sits left of the ones after it in `RIGHT` that are shown (a hidden one takes no room).
         Button::Share | Button::Stage | Button::Game | Button::MiniPlayer | Button::Settings => {
             let at = RIGHT.iter().position(|r| *r == b).unwrap_or(0);
@@ -1056,6 +1220,11 @@ unsafe extern "system" fn subclass(
             invalidate_nav(hwnd);
             return LRESULT(0);
         }
+        WM_PROFILE => {
+            with_bar(data, TitleBar::profile_loaded);
+            invalidate(hwnd);
+            return LRESULT(0);
+        }
         WM_ANIMATE => {
             with_bar(data, |bar| bar.schedule(hwnd));
             invalidate(hwnd);
@@ -1077,6 +1246,9 @@ unsafe extern "system" fn subclass(
             let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
             if let Some(controller) = with_bar(data, |bar| bar.controller.clone()) {
                 relayout_controller(&controller, hwnd);
+            }
+            if msg == WM_DPICHANGED {
+                load_profile();
             }
             return result;
         }

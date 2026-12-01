@@ -2,6 +2,11 @@
 
 O que mudou em cada versão do feathertune. Os instaladores estão na [página de releases](https://github.com/bps2414/feathertune/releases). (English: [CHANGELOG.md](CHANGELOG.md))
 
+## 1.4.1 — 2026-11-30
+
+- **Seu perfil na barra de título:** a foto (ou a inicial) e o nome do perfil em uso, numa pílula de vidro ao lado do nome do app, com um anel na cor do álbum. Clique nela para abrir a Conta nas configurações; ela acompanha na hora um nome ou foto novos. Numa janela estreita o nome sai primeiro, depois a pílula.
+- Ainda não conferido no app rodando: como fica em capas claras, com um nome longo, em 150% de escala e numa janela estreita.
+
 ## 1.4.0 — 2026-11-30
 
 - **Perfis:** cada um tem sua própria conta, ajustes, plugins, extensões, Last.fm, histórico, celulares pareados e posição da janela. O que você tem hoje vira o perfil original, intocado; crie outros na nova página **Conta** das configurações, do zero ou copiando só os ajustes. Até 8; ficam separados, não protegidos por senha.

@@ -46,6 +46,7 @@ const lines = s.terminal.map((text) => {
     <a class="button" href={links.latest}>{hero.download}</a>
     <a href={links.releases}>{s.releases}</a>
   </div>
+  <p class="remote">{s.unsigned}</p>
   <p class="remote">{s.remote}</p>
 </section>
 
@@ -173,6 +174,7 @@ const lines = s.terminal.map((text) => {
   }
 
   .remote {
+    max-width: 68ch;
     margin-top: 1.25rem;
     color: var(--ink-soft);
     font-size: var(--step--1);

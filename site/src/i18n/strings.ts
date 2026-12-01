@@ -13,17 +13,17 @@ export const links = {
 
 const en = {
   meta: {
-    title: 'feathertune: your music, without the weight',
+    title: 'feathertune: a light, unofficial YouTube Music app for Windows',
     description:
-      'A light Windows app for the music website you already use. Native title bar, mini player, media keys, synced lyrics word by word, and about 4.2 MB to install.',
+      'A light, unofficial Windows app for YouTube Music. Lyrics that light up word by word, a mini player, media keys, Discord and Last.fm, in a download of about 6 MB. Free and open source.',
   },
   nav: { github: 'GitHub', language: 'Language' },
   suggest: { text: 'This page is also in Portuguese.', go: 'Ver em português', dismiss: 'Keep English' },
   hero: {
     sung: 'Your music, without the weight.',
-    next: 'The music site you already use, in a light Windows app.',
+    next: 'A light, unofficial Windows app for YouTube Music, with lyrics that light up word by word.',
     download: 'Download for Windows',
-    fine: 'Windows 10 and 11. About 4.2 MB, installs without admin, updates itself.',
+    fine: 'Free and open source. Windows 10 and 11, about 6 MB, installs without admin, updates itself.',
     source: 'Read the source on GitHub',
     replay: 'Sing it again',
   },
@@ -31,7 +31,7 @@ const en = {
     title: 'Weighed, not guessed',
     lede: 'It uses the WebView2 runtime that already ships with Windows instead of bundling its own Chromium, and does the desktop parts in Rust.',
     stats: [
-      { value: '4.2', unit: 'MB', label: 'to download and install' },
+      { value: '6', unit: 'MB', label: 'to download' },
       { value: '2', unit: 's', label: 'from click to playing' },
       { value: '225', unit: 'MB', label: 'of memory while it plays from the tray' },
       { value: '4', unit: '%', label: 'of one CPU core while it plays from the tray' },
@@ -63,7 +63,7 @@ const en = {
   },
   never: {
     title: 'What it will never do',
-    lede: 'It opens the official site, unmodified. These lines don’t move.',
+    lede: 'It opens the official site and adds to it on your PC, like a browser extension. These lines don’t move.',
     items: [
       { title: 'Block, skip or mute ads', text: 'Every audio effect steps aside while an ad plays.' },
       { title: 'See your password', text: 'You sign in on the site itself, exactly as in a browser.' },
@@ -98,18 +98,20 @@ const en = {
     ],
     terminal: [
       '$ get the installer',
-      '> 4.2 MB, installs for your user, no admin',
+      '> 6 MB, installs for your user, no admin',
       '$ sign in on the site',
       '> your sign-in stays on this PC',
       '$ play',
       '> enjoy the music',
     ],
+    unsigned:
+      'Windows may say it “protected your PC”: the installer is not code signed, because a certificate is paid for every year and this is a free project by one person. Choose More info, then Run anyway. The source is open, and every installer is built from it in public.',
     remote: 'Android phone remote (experimental): the APK is attached to the releases.',
     releases: 'See all releases',
   },
   footer: {
     disclaimer:
-      'An independent, unofficial project. It is not affiliated with, endorsed or sponsored by any music streaming service. All trademarks belong to their owners.',
+      'An independent, non-profit and unofficial project, not affiliated with, authorized, endorsed or sponsored by Google LLC, YouTube or any of their affiliates. “Google”, “YouTube” and “YouTube Music” are trademarks of their owners, named here only to say which website the app opens. Provided as is, without warranty.',
     license: 'MIT license',
     made: 'Made with Rust and Tauri.',
   },
@@ -119,17 +121,17 @@ export type Strings = typeof en;
 
 const ptBr: Strings = {
   meta: {
-    title: 'feathertune: sua música, sem o peso',
+    title: 'feathertune: um app leve e não oficial do YouTube Music para Windows',
     description:
-      'Um app leve para Windows com o site de música que você já usa. Barra de título nativa, mini player, teclas de mídia, letras sincronizadas palavra por palavra e cerca de 4,2 MB para instalar.',
+      'Um app leve e não oficial do YouTube Music para Windows. Letra que acende palavra por palavra, mini player, teclas de mídia, Discord e Last.fm, num download de cerca de 6 MB. Grátis e de código aberto.',
   },
   nav: { github: 'GitHub', language: 'Idioma' },
   suggest: { text: 'This page is also in Portuguese.', go: 'Ver em português', dismiss: 'Keep English' },
   hero: {
     sung: 'Sua música, sem o peso.',
-    next: 'O site de música que você já usa, num app leve para Windows.',
+    next: 'Um app leve e não oficial do YouTube Music para Windows, com letra que acende palavra por palavra.',
     download: 'Baixar para Windows',
-    fine: 'Windows 10 e 11. Cerca de 4,2 MB, instala sem admin e se atualiza sozinho.',
+    fine: 'Grátis e de código aberto. Windows 10 e 11, cerca de 6 MB, instala sem admin e se atualiza sozinho.',
     source: 'Ver o código no GitHub',
     replay: 'Cantar de novo',
   },
@@ -137,7 +139,7 @@ const ptBr: Strings = {
     title: 'Pesado, não chutado',
     lede: 'Ele usa o runtime WebView2 que já vem no Windows em vez de carregar um Chromium próprio, e faz a parte de desktop em Rust.',
     stats: [
-      { value: '4,2', unit: 'MB', label: 'para baixar e instalar' },
+      { value: '6', unit: 'MB', label: 'para baixar' },
       { value: '2', unit: 's', label: 'do clique até tocar' },
       { value: '225', unit: 'MB', label: 'de memória tocando da bandeja' },
       { value: '4', unit: '%', label: 'de um núcleo da CPU tocando da bandeja' },
@@ -169,7 +171,7 @@ const ptBr: Strings = {
   },
   never: {
     title: 'O que ele nunca vai fazer',
-    lede: 'Ele abre o site oficial, sem modificar. Estas linhas não mudam.',
+    lede: 'Ele abre o site oficial e acrescenta coisas a ele no seu PC, como uma extensão de navegador. Estas linhas não mudam.',
     items: [
       { title: 'Bloquear, pular ou silenciar anúncios', text: 'Todo efeito de áudio sai do caminho enquanto um anúncio toca.' },
       { title: 'Ver sua senha', text: 'Você entra no próprio site, igual num navegador.' },
@@ -204,18 +206,20 @@ const ptBr: Strings = {
     ],
     terminal: [
       '$ baixe o instalador',
-      '> 4,2 MB, instala para o seu usuário, sem admin',
+      '> 6 MB, instala para o seu usuário, sem admin',
       '$ entre no site',
       '> seu login fica neste PC',
       '$ toque',
       '> aproveite a música',
     ],
+    unsigned:
+      'O Windows pode dizer que “protegeu o computador”: o instalador não é assinado, porque o certificado é pago todo ano e este é um projeto grátis de uma pessoa só. Clique em Mais informações e depois em Executar assim mesmo. O código é aberto, e cada instalador é compilado a partir dele em público.',
     remote: 'Controle pelo celular Android (experimental): o APK vem junto das versões.',
     releases: 'Ver todas as versões',
   },
   footer: {
     disclaimer:
-      'Um projeto independente e não oficial. Não é afiliado, endossado nem patrocinado por nenhum serviço de streaming de música. Todas as marcas pertencem aos seus donos.',
+      'Um projeto independente, sem fins lucrativos e não oficial, sem afiliação, autorização, endosso ou patrocínio da Google LLC, do YouTube ou de suas afiliadas. “Google”, “YouTube” e “YouTube Music” são marcas dos seus donos, citadas aqui só para dizer qual site o app abre. Fornecido como está, sem garantia.',
     license: 'Licença MIT',
     made: 'Feito com Rust e Tauri.',
   },

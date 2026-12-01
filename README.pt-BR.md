@@ -4,7 +4,7 @@
 
 <h1 align="center">feathertune</h1>
 
-<p align="center"><strong>Sua música, como um app de Windows de verdade.</strong><br>Instalador de ~4,2 MB, sem Chromium embutido, letra sincronizada palavra por palavra, mini player e teclas de mídia.</p>
+<p align="center"><strong>Um app leve e não oficial do YouTube Music para Windows, com letra que acende palavra por palavra.</strong><br>Instalador de ~6 MB, sem Chromium embutido, mini player, teclas de mídia, Discord e Last.fm. Grátis e de código aberto.</p>
 
 <p align="center">
   <a href="https://github.com/bps2414/feathertune/releases/latest"><strong>Baixar</strong></a> ·
@@ -22,20 +22,28 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/licen%C3%A7a-MIT-24292f" alt="Licença MIT"></a>
 </p>
 
+<p align="center"><img src="docs/media/demo.gif" alt="O app num monitor: a letra acende palavra por palavra, depois as cores mudam e vem a tradução na música seguinte" width="720"><br><sub>Gravado no app. Músicas: “Code Monkey” e “Re: Your Brains”, de <a href="https://www.jonathancoulton.com/">Jonathan Coulton</a>, <a href="https://www.jonathancoulton.com/faq/">CC BY-NC</a>.</sub></p>
+
 > **Estável desde a 1.0.** Um projeto pessoal, usado todo dia e atualizado pelos releases do GitHub; o app instala as versões novas sozinho. Em toda a 1.x, seu perfil, as chaves do `config.toml` e a API 1 de extensões continuam funcionando; os recursos marcados como Experimental ainda podem mudar ou sair. Não há suporte formal.
 
 ## Por que o feathertune
 
-- **Leve.** Usa o runtime WebView2 que já vem no Windows em vez de embutir um Chromium, como fazem os apps Electron. Medido (árvore de processos, tocando, no início da sessão): ~510 MB de memória privada com a janela aberta (a CPU depende da faixa: 4–13% de um núcleo), ~225 MB de RAM e ~4% de um núcleo na bandeja, cerca de 2 s para abrir, instalador de ~4,2 MB. Numa sessão longa na bandeja a memória ainda cresce (em investigação). Detalhes em [docs/DESIGN.pt-BR.md](docs/DESIGN.pt-BR.md).
+- **Leve.** Usa o runtime WebView2 que já vem no Windows em vez de embutir um Chromium, como fazem os apps Electron. Medido (árvore de processos, tocando, no início da sessão): ~510 MB de memória privada com a janela aberta (a CPU depende da faixa: 4–13% de um núcleo), ~225 MB de RAM e ~4% de um núcleo na bandeja, cerca de 2 s para abrir, instalador de ~6 MB. São números do início da sessão: numa longa, a memória sobe. Como foi medido e o que segue em aberto: [docs/DESIGN.pt-BR.md](docs/DESIGN.pt-BR.md#medições).
 - **Um app de desktop, não uma aba do navegador.** Barra de título própria nas cores do álbum, ícone na bandeja, teclas de mídia e o flyout de mídia do Windows, um mini player sempre no topo e redução de memória enquanto escondido.
 - **Letra que acompanha a voz.** Letra sincronizada palavra por palavra de quatro fontes abertas, traduzida linha a linha, também flutuando sobre a área de trabalho.
-- **O site oficial, intocado.** Você faz login no próprio site. Anúncios nunca são bloqueados nem alterados, e o áudio nunca é baixado.
+- **O site oficial.** Você faz login no próprio site. Anúncios nunca são bloqueados nem alterados, e o áudio nunca é baixado.
 
 Uma casca desktop leve para Windows de um player de música na web, escrita em Rust com Tauri 2.
 
+## É para você?
+
+- **Sim**, se você ouve YouTube Music no Windows 10 ou 11 e quer algo mais leve que um app Electron, com letra para cantar junto.
+- **Não**, se você quer bloquear anúncios, baixar músicas ou pular trechos patrocinados: o feathertune nunca vai fazer isso.
+- **Ainda não**, se você usa macOS ou Linux: ele é feito com peças do Windows (WebView2, Direct2D) e seu único desenvolvedor só tem Windows para testar.
+
 ## O que faz e o que não faz
 
-- Carrega o **site oficial** do serviço, sem modificações. Você faz login no próprio site; o app nunca vê nem guarda suas credenciais.
+- Carrega o **site oficial** do serviço e acrescenta seus recursos à página no seu PC, como faz uma extensão de navegador (letra, cores, som; cada um pode ser desligado). Você faz login no próprio site; o app nunca vê nem guarda suas credenciais.
 - Lê a faixa atual da página só para mostrá-la no flyout de mídia e na bandeja.
 - **Não** bloqueia nem altera anúncios, não baixa nem extrai áudio, não usa APIs privadas e não contorna nenhuma proteção. Alguns recursos podem exigir assinatura do serviço, exatamente como no navegador.
 
@@ -87,7 +95,13 @@ O que ainda não foi conferido está em [docs/DESIGN.pt-BR.md](docs/DESIGN.pt-BR
 
 Baixe `feathertune_<versão>_x64-setup.exe` nos [releases](https://github.com/bps2414/feathertune/releases) e rode: por usuário, sem admin, Windows 10/11. Ao desinstalar, ele pergunta se também apaga seus dados (login, `config.toml`); ficam guardados se a caixa não for marcada.
 
-O APK Android do controle remoto (`feathertune-remote-<versão>.apk`) vai anexado a toda release (refeito só quando ele muda). Ligue o Controle pelo celular na página Controle pelo celular das configurações, no PC, e escaneie o QR code com o app do celular.
+> [!NOTE]
+> **O Windows pode mostrar "O Windows protegeu o computador".** O instalador não é assinado: o certificado é pago todo ano, e este é um projeto grátis de uma pessoa só, que não tem como pagar. Para seguir, clique em **Mais informações** e depois em **Executar assim mesmo**. O que dá para conferir no lugar:
+> - Todo o código está aqui, e cada instalador é compilado a partir dele, em público, pelo [GitHub Actions](https://github.com/bps2414/feathertune/actions), nunca num PC pessoal.
+> - A página de releases mostra o SHA-256 de cada arquivo; compare com `Get-FileHash .\feathertune_<versão>_x64-setup.exe`. As atualizações do próprio app são recusadas quando ele não bate.
+> - Ou [compile você mesmo](#compilar).
+
+O APK Android do controle remoto (`feathertune-remote-<versão>.apk`) vai anexado a toda release (refeito só quando ele muda). Desde a 0.2.3 ele é assinado com a chave própria do projeto: um mais antigo precisa ser desinstalado antes, e o celular pareado de novo. Ligue o Controle pelo celular na página Controle pelo celular das configurações, no PC, e escaneie o QR code com o app do celular.
 
 O que mudou em cada versão: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
@@ -214,9 +228,16 @@ Pull requests são bem-vindos; abra uma issue antes para qualquer coisa grande. 
 
 ## Aviso
 
-Este é um projeto independente e não oficial. Não tem afiliação, endosso nem patrocínio de nenhum serviço de streaming de música nem de seus donos. Todas as marcas pertencem aos respectivos donos. Você é responsável por usá-lo de acordo com os termos do serviço em que faz login.
+> [!IMPORTANT]
+> **Sem afiliação.** O feathertune e seus colaboradores não têm afiliação, autorização, endosso, patrocínio nem qualquer ligação oficial com a Google LLC, o YouTube ou suas subsidiárias e afiliadas. É um projeto independente, sem fins lucrativos e não oficial.
+>
+> **Marcas.** "Google", "YouTube" e "YouTube Music", e seus logos, são marcas dos respectivos donos. São citados aqui só para dizer qual site o app abre.
+>
+> **Sua conta.** Você faz login no site oficial e é responsável por usá-lo de acordo com os termos de serviço dele.
+>
+> **Sem garantia.** O software é fornecido "como está", sem garantia de nenhum tipo, e o uso é por sua conta e risco, nos termos da [Licença MIT](LICENSE).
 
-Licenciado sob a [Licença MIT](LICENSE).
+Licenciado sob a [Licença MIT](LICENSE), exceto as imagens da demonstração (capas e letras de Jonathan Coulton, CC BY-NC), os [banners de perfil](app/banners/README.md) e as [fontes do palco](app/injections/stage/OFL.txt) (SIL Open Font License).
 
 ---
 

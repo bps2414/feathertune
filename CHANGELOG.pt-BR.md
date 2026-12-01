@@ -2,6 +2,14 @@
 
 O que mudou em cada versão do feathertune. Os instaladores estão na [página de releases](https://github.com/bps2414/feathertune/releases). (English: [CHANGELOG.md](CHANGELOG.md))
 
+## 1.5.0 — 2026-12-01
+
+- **Boas-vindas na primeira instalação:** o idioma para onde a letra é traduzida, se o Discord mostra o que você ouve, iniciar com o Windows e os passos até a sua primeira letra sincronizada. Aparece uma vez; quem atualiza não vê.
+- **O app de celular é assinado com a chave própria do projeto** (0.2.3): os anteriores usavam uma chave de template que qualquer um tem, então uma atualização falsa poderia passar pela nossa. O Android não instala este por cima deles: **desinstale antes o app antigo do celular** e pareie o celular de novo.
+- **O que ele é, dito com todas as letras:** o README e o site dizem qual site o app abre, com um aviso legal completo, e explicam por que o Windows alerta sobre o instalador e como conferi-lo.
+- Atualizações de segurança das dependências (tokio e as ferramentas de build do site e do app de celular).
+- Ainda não conferido no app rodando: a escolha do Discord das boas-vindas num build de release e o app de celular 0.2.3 num celular.
+
 ## 1.4.2 — 2026-11-30
 
 - **Procurar atualizações pelas configurações:** a página Sobre mostra a versão e um botão **Procurar atualizações**; quando há uma mais nova, **Atualizar e reiniciar** a instala e volta no mesmo perfil. Funciona também com o Launcher desligado.

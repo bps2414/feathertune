@@ -24,7 +24,7 @@ These limits come from [AGENTS.md](AGENTS.md) and do not change, not even for a 
 - **No user-agent spoofing and no automation flags.**
 - **Credentials:** the app never types or stores account credentials. Sign-in and account checks are done by me.
 - **The page is untrusted.** It may only call `player_state`, `audio_facts`, `mix_open` and `ext_call`, with validated payloads that never trigger an action on the player. Do not widen `capabilities/` or `allowed()` without writing the reason in `docs/DESIGN.md`.
-- **Brand and product names** stay out of the repo name, the UI text, the README and the docs. Domains and CSS selectors in code are fine where they are functional.
+- **Brand and product names** stay out of the repo name, the app's name and icon, the UI text and the docs. The one exception is saying which website the app opens, always as an unofficial app and with the disclaimer (README, site, GitHub description and topics, the Discord status' link); never logos or a look that suggests a connection. Domains and CSS selectors in code are fine where they are functional.
 - **Personal data** never goes in a commit: no local paths, usernames, emails, tokens, API keys or listening history.
 
 Other things I usually turn down: a new dependency without a clear need (every crate adds build time), a big refactor mixed with a fix, and a feature that costs CPU or memory without a way to turn it off.

@@ -2,6 +2,14 @@
 
 What changed in each release of feathertune. Installers are on the [releases page](https://github.com/bps2414/feathertune/releases). (pt-BR: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md))
 
+## 1.5.0 — 2026-12-01
+
+- **A welcome on the first install:** the language lyrics are translated to, whether Discord shows what you play, starting with Windows, and the steps to your first synced lyrics. It shows once; who updates does not see it.
+- **The phone app is signed with the project's own key** (0.2.3): the earlier ones used a template key that anyone has, so a fake update could have passed as ours. Android does not install this one over them: **uninstall the old phone app first**, then pair the phone again.
+- **What it is, said plainly:** the README and the website say which site the app opens, with a full disclaimer, and explain why Windows warns about the installer and how to check it.
+- Security updates of the dependencies (tokio, and the website's and the phone app's build tools).
+- Not verified yet in the running app: the Discord choice of the welcome on a release build, and the phone app 0.2.3 on a phone.
+
 ## 1.4.2 — 2026-11-30
 
 - **Check for updates from the settings:** the About page shows the version and a **Check for updates** button; when there is a newer one, **Update and restart** installs it and comes back in the same profile. It works with Launcher off too.

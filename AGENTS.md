@@ -18,7 +18,7 @@ feathertune is a Windows-only Tauri 2 app that hosts a music service's official 
 - `mobile/`: Expo (React Native) phone remote companion app (TypeScript, `pnpm` from `mobile/`).
 - `spike/`: frozen measurement prototype. Do not build it unless a task is about it.
 - `measure.ps1`: process-tree meter (Windows, needs a signed-in profile; run by the maintainer). `median.ps1`: median of several of its runs. `measure-plugins.ps1`: runs `measure.ps1` for every plugin (about 2 h; maintainer only).
-- `site/`: the landing page (Astro, pnpm; `pnpm build` from `site/`), published to GitHub Pages by `.github/workflows/pages.yml`. Texts for both languages are in `site/src/i18n/strings.ts`; a changed English text changes its pt-BR pair. No brand names, as in the UI.
+- `site/`: the landing page (Astro, pnpm; `pnpm build` from `site/`), published to GitHub Pages by `.github/workflows/pages.yml`. Texts for both languages are in `site/src/i18n/strings.ts`; a changed English text changes its pt-BR pair. Brand names only as "Legal and safety limits" allows.
 - `docs/`: `DESIGN.md`, `EXTENSIONS.md` and `REMOTE.md` (phone remote plan and protocol), in English and pt-BR.
 - `.github/`: `workflows/ci.yml`, the pull request template and the issue forms. `LICENSE` (MIT), `SECURITY.md`, `CONTRIBUTING.md` (+ pt-BR).
 - Local only, gitignored: `results/` (measure output) and `plans/` (work plans, pt-BR). Do not commit or quote them.
@@ -78,5 +78,5 @@ The app targets Windows only (`windows` crate, WebView2), so it does not build o
 - No private APIs, stream extraction, downloading or DRM handling.
 - No user-agent spoofing and no automation flags.
 - Never type or store account credentials; sign-in and account checks are done by the maintainer.
-- Keep brand and product names out of the repo name, UI text, README and docs. Domains and CSS selectors in code are fine where they are functional.
+- Keep brand and product names out of the repo name, the app's name and icon, UI text and docs. The one exception is saying which website the app opens, always as an unofficial app and with the disclaimer: the README, the site, the GitHub description and topics, and the Discord status' link. Never logos, the service's colors or look, or a wording that suggests a connection. Domains and CSS selectors in code are fine where they are functional.
 - No personal data in commits: no local paths, usernames, emails, tokens, API keys or listening history. `measure.ps1` output goes to `results/`, which is gitignored; keep it that way.

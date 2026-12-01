@@ -4,7 +4,7 @@
 
 <h1 align="center">feathertune</h1>
 
-<p align="center"><strong>Your music, as a real Windows app.</strong><br>A ~4.2 MB installer, no bundled Chromium, word-by-word synced lyrics, a mini player and media keys.</p>
+<p align="center"><strong>A light, unofficial YouTube Music app for Windows, with lyrics that light up word by word.</strong><br>A ~6 MB installer, no bundled Chromium, a mini player, media keys, Discord and Last.fm. Free and open source.</p>
 
 <p align="center">
   <a href="https://github.com/bps2414/feathertune/releases/latest"><strong>Download</strong></a> ·
@@ -22,20 +22,28 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-24292f" alt="MIT license"></a>
 </p>
 
+<p align="center"><img src="docs/media/demo.gif" alt="The app on a monitor: lyrics light up word by word, then the colors and a translation change with the next song" width="720"><br><sub>Recorded in the app. Music: “Code Monkey” and “Re: Your Brains” by <a href="https://www.jonathancoulton.com/">Jonathan Coulton</a>, <a href="https://www.jonathancoulton.com/faq/">CC BY-NC</a>.</sub></p>
+
 > **Stable since 1.0.** A personal project, used every day and updated through GitHub releases; the app installs new versions on its own. Across 1.x, your profile, the `config.toml` keys and the extension API 1 keep working; features marked Experimental may still change or go. There is no formal support.
 
 ## Why feathertune
 
-- **Light.** It uses the WebView2 runtime that already ships with Windows instead of bundling Chromium like Electron apps do. Measured (process tree, playing, at the start of a session): ~510 MB private memory with the window open (its CPU depends on the track: 4–13% of one core), ~225 MB of RAM and ~4% of one core in the tray, about 2 s to start, a ~4.2 MB installer. Over a long session in the tray the memory still grows (being looked into). Details in [docs/DESIGN.md](docs/DESIGN.md).
+- **Light.** It uses the WebView2 runtime that already ships with Windows instead of bundling Chromium like Electron apps do. Measured (process tree, playing, at the start of a session): ~510 MB private memory with the window open (its CPU depends on the track: 4–13% of one core), ~225 MB of RAM and ~4% of one core in the tray, about 2 s to start, a ~6 MB installer. These are start-of-session numbers: memory goes up over a long one. How it was measured, and what is still open: [docs/DESIGN.md](docs/DESIGN.md#measurements).
 - **A desktop app, not a browser tab.** Its own title bar in the album's colors, tray icon, media keys and the Windows media flyout, an always-on-top mini player, and memory trimming while hidden.
 - **Lyrics that follow the voice.** Word-by-word synced lyrics from four open sources, translated line by line, also floating over the desktop.
-- **The official website, untouched.** You sign in on the site itself. Ads are never blocked or altered, and audio is never downloaded.
+- **The official website.** You sign in on the site itself. Ads are never blocked or altered, and audio is never downloaded.
 
 A lightweight Windows desktop shell for a web music player, written in Rust with Tauri 2.
 
+## Is it for you?
+
+- **Yes**, if you listen to YouTube Music on Windows 10 or 11 and want something lighter than an Electron app, with lyrics you can sing along to.
+- **No**, if you want ads blocked, songs downloaded or sponsored segments skipped: feathertune will never do that.
+- **Not today**, if you are on macOS or Linux: it is built on Windows parts (WebView2, Direct2D) and its one developer has only Windows to test on.
+
 ## What it does and does not do
 
-- Loads the service's **official website**, unmodified. You sign in on the site itself; the app never sees or stores your credentials.
+- Loads the service's **official website** and adds its features to the page on your PC, like a browser extension does (lyrics, colors, sound; each can be switched off). You sign in on the site itself; the app never sees or stores your credentials.
 - Reads the current track from the page only to show it in the media flyout and tray.
 - Does **not** block or alter ads, download or extract audio, use private APIs, or bypass any protection. Some features may require a subscription to the service, exactly as in a browser.
 
@@ -87,7 +95,13 @@ What has not been checked yet is listed in [docs/DESIGN.md](docs/DESIGN.md#not-v
 
 Download `feathertune_<version>_x64-setup.exe` from the [releases](https://github.com/bps2414/feathertune/releases) and run it: per user, no admin, Windows 10/11. Uninstalling asks whether to also delete your data (sign-in, `config.toml`); it is kept unless you tick the box.
 
-The phone remote's Android APK (`feathertune-remote-<version>.apk`) is attached to every release (rebuilt only when it changes). Turn on Phone remote on the settings' Phone remote page on the PC, then scan the QR code from the phone app.
+> [!NOTE]
+> **Windows may show "Windows protected your PC".** The installer is not code signed: a certificate is paid for every year, and this is a free project by one person who cannot pay for it. To go on, choose **More info**, then **Run anyway**. What you can check instead:
+> - The whole source is here, and each installer is built from it in public by [GitHub Actions](https://github.com/bps2414/feathertune/actions), never on a personal PC.
+> - The releases page lists each file's SHA-256; compare it with `Get-FileHash .\feathertune_<version>_x64-setup.exe`. The app's own updates are refused when it does not match.
+> - Or [build it yourself](#build).
+
+The phone remote's Android APK (`feathertune-remote-<version>.apk`) is attached to every release (rebuilt only when it changes). Since 0.2.3 it is signed with the project's own key: an older one has to be uninstalled first, and the phone paired again. Turn on Phone remote on the settings' Phone remote page on the PC, then scan the QR code from the phone app.
 
 What changed in each version: [CHANGELOG.md](CHANGELOG.md).
 
@@ -214,9 +228,16 @@ Pull requests are welcome; open an issue first for anything big. The full guide 
 
 ## Disclaimer
 
-This is an independent, unofficial project. It is not affiliated with, endorsed by or sponsored by any music streaming service or its owners. All trademarks belong to their respective owners. You are responsible for using it in line with the terms of the service you sign in to.
+> [!IMPORTANT]
+> **No affiliation.** feathertune and its contributors are not affiliated with, authorized by, endorsed by, sponsored by or in any way officially connected with Google LLC, YouTube or any of their subsidiaries or affiliates. It is an independent, non-profit and unofficial project.
+>
+> **Trademarks.** "Google", "YouTube" and "YouTube Music", and their logos, are trademarks of their owners. They are named here only to say which website the app opens.
+>
+> **Your account.** You sign in on the official website and are responsible for using it in line with its terms of service.
+>
+> **No warranty.** The software is provided "as is", without warranty of any kind, and you use it at your own risk, as the [MIT License](LICENSE) sets out.
 
-Licensed under the [MIT License](LICENSE).
+Licensed under the [MIT License](LICENSE), except the pictures of the demo (Jonathan Coulton's covers and lyrics, CC BY-NC), the [profile banners](app/banners/README.md) and the [stage fonts](app/injections/stage/OFL.txt) (SIL Open Font License).
 
 ---
 

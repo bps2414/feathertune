@@ -24,7 +24,7 @@ Estes limites vêm do [AGENTS.md](AGENTS.md) e não mudam, nem com um bom motivo
 - **Sem spoof de user-agent e sem flags de automação.**
 - **Credenciais:** o app nunca digita nem guarda login de conta. Quem confere login e conta sou eu.
 - **A página é não confiável.** Ela só pode chamar `player_state`, `audio_facts`, `mix_open` e `ext_call`, com payloads validados e sem disparar ação no player. Não amplie `capabilities/` nem `allowed()` sem escrever o motivo em `docs/DESIGN.md`.
-- **Nomes de marca** ficam fora do nome do repositório, da interface, do README e dos docs. Domínios e seletores CSS no código são aceitos quando funcionais.
+- **Nomes de marca** ficam fora do nome do repositório, do nome e do ícone do app, da interface e dos docs. A única exceção é dizer qual site o app abre, sempre como app não oficial e com o aviso (README, site, descrição e tópicos do GitHub, o link do status no Discord); nunca logos nem um visual que sugira ligação. Domínios e seletores CSS no código são aceitos quando funcionais.
 - **Dados pessoais** não entram em commit: nada de caminhos locais, nome de usuário, e-mail, token, chave de API nem histórico de escuta.
 
 Outras coisas que eu costumo recusar: dependência nova sem necessidade clara (cada crate aumenta o tempo de build), refatoração grande misturada com correção, e recurso que pesa no uso de CPU ou memória sem ter como desligar.

@@ -2,6 +2,14 @@
 
 What changed in each release of feathertune. Installers are on the [releases page](https://github.com/bps2414/feathertune/releases). (pt-BR: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md))
 
+## 1.6.0 — 2026-12-01
+
+- **Immersive lyrics:** a clean view with only the cover, the synced lyrics and the player bar, in the window or in full screen. Open it from the new button in the player bar or with `I`, use `F` for full screen and `Esc` to leave; the bar hides while the mouse rests, and the view steps aside at once while an ad plays.
+- **Six lyrics themes:** feathertune, Bloom, Velvet, Spark, Turntable (a record that spins out of its sleeve, with a tonearm that follows the song) and Sleeve (the whole cover, edge to edge). Choose one in the settings, with previews of the track playing, or from the view itself. It can also open by itself on the Lyrics tab.
+- **Lyrics follow a seek:** the sung line stays lit and in the middle after jumping to another part of the song, without pausing and playing again.
+- **Clicking a line jumps to it** also while the lyrics glide under the pointer, and in the immersive view.
+- Not verified yet in the running app: the two lyrics fixes on this build, the new button at other display scales, and the immersive view's cost.
+
 ## 1.5.0 — 2026-12-01
 
 - **A welcome on the first install:** the language lyrics are translated to, whether Discord shows what you play, starting with Windows, and the steps to your first synced lyrics. It shows once; who updates does not see it.

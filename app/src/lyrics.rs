@@ -698,6 +698,39 @@ pub fn set_page_paused(app: &AppHandle, paused: bool) {
     }
 }
 
+/// Sends the immersive lyrics view's settings and localized labels to the `immersive` page module.
+pub fn push_immersive(app: &AppHandle) {
+    let (enabled, theme, auto) = {
+        let live = app.state::<Live>();
+        let s = live.get();
+        (s.plugin("immersive_lyrics"), s.lyrics.theme().to_owned(), s.lyrics.immersive_auto)
+    };
+    let paused = crate::game_mode::is_on();
+    let t = crate::i18n::t;
+    let payload = json!({
+        "enabled": enabled,
+        "paused": paused,
+        "theme": theme,
+        "auto": auto,
+        "labels": {
+            "immersive": t("Immersive"),
+            "exit": t("Exit immersive"),
+            "fullscreen": t("Full screen"),
+            "exit_fullscreen": t("Exit full screen"),
+            "theme": t("Theme"),
+            "themes": {
+                "default": "feathertune",
+                "bloom": t("Bloom"),
+                "velvet": t("Velvet"),
+                "spark": t("Spark"),
+                "turntable": t("Turntable"),
+                "sleeve": t("Sleeve"),
+            },
+        },
+    });
+    crate::injections::send(app, "immersive", &payload);
+}
+
 /// Applies the settings to the lines found and hands them to the page and the native views.
 fn publish(app: &AppHandle) {
     let (estimate_words, offset, target, romanize, colors, look, pulse) = {

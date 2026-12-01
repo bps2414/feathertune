@@ -22,13 +22,37 @@ let queueLength = { id: null, secs: 0 };
 const trusted = (secs, id) =>
   secs > 0 && queueLength.id === id && queueLength.secs > 0 && Math.abs(secs - queueLength.secs) > 3 ? queueLength.secs : secs;
 let trackOffset = 0;
+// Right after a seek the player's time can still be the old one, which would read as another offset: until
+// it settles, the same track keeps the one it has.
+const SEEK_SETTLE_MS = 600;
+let seekAt = -Infinity;
+let seekId = null;
+const playerId = () => document.querySelector('#movie_player')?.getVideoData?.()?.video_id ?? null;
+const markSeek = () => {
+  seekAt = performance.now();
+  try {
+    seekId = playerId();
+  } catch {}
+};
+for (const type of ['seeking', 'seeked']) {
+  document.addEventListener(
+    type,
+    (e) => {
+      if (e.target instanceof HTMLVideoElement) markSeek();
+    },
+    true,
+  );
+}
 const offsetOf = (video) => {
   try {
     const t = document.querySelector('#movie_player')?.getCurrentTime?.();
     if (Number.isFinite(t) && Number.isFinite(video.currentTime)) {
       const o = Math.max(0, video.currentTime - t);
-      if (Math.abs(o - trackOffset) > 1) trackOffset = o < 1 ? 0 : o;
-      else if (!video.paused && t > 2 && Math.abs(o - trackOffset) > 0.02) trackOffset = o;
+      if (Math.abs(o - trackOffset) > 1) {
+        const settling = video.seeking || performance.now() - seekAt < SEEK_SETTLE_MS;
+        if (settling && playerId() === seekId) return trackOffset;
+        trackOffset = o < 1 ? 0 : o;
+      } else if (!video.paused && t > 2 && Math.abs(o - trackOffset) > 0.02) trackOffset = o;
     }
   } catch {}
   return trackOffset;
@@ -50,7 +74,9 @@ feathertune.clock = Object.freeze({
   },
   // Moves the video to `t` s into the track.
   seek: (video, t) => {
-    video.currentTime = t + offsetOf(video);
+    const to = t + offsetOf(video);
+    markSeek();
+    video.currentTime = to;
   },
 });
 if (window.top !== window) return;

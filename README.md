@@ -61,6 +61,7 @@ A lightweight Windows desktop shell for a web music player, written in Rust with
 
 **Lyrics**
 - Time-synced lyrics in the site's Lyrics tab from four open sources (Better Lyrics, Unison, lrcmux, LRCLIB), preferring lyrics timed word by word: lines and words light up as they are sung (word times are estimated from the song's pace when no source has them), cross-fade into each other, and the list scrolls slowly in time with the song.
+- Immersive lyrics and themes: a distraction-free cover-and-lyrics view (in the window or full screen, `I` / `F` / `Esc`) with six visual themes (`feathertune`, `Bloom`, `Velvet`, `Spark`, `Turntable` with a record and tonearm, `Sleeve` full-bleed cover); the bar hides while the mouse rests; steps aside at once for ads.
 - Lyrics translation: a line-by-line translation under each lyric line (into Windows' language by default), the source's own when it has one, else a machine translation made for lyrics; also on the floating lyrics and the mini player.
 - Floating lyrics: the current line over the desktop, click-through, word by word when the lyrics have word times.
 - Share lyrics as a picture card, from a title bar button: pick any lines (skip the ones you don't want), choose a look, copy or save it.
@@ -139,6 +140,7 @@ album_color = true            # title bar, mini player and site take the cover's
 synced_lyrics = true          # time-synced lyrics in the Lyrics tab, scrolling in time; a few requests per new track, cached
 lyrics_translation = true     # a translation under each lyric line; one request per new track, cached
 lyric_effects = true          # dots that fill up over the intro and long breaks of the lyrics
+immersive_lyrics = true       # clean cover-and-lyrics view with six visual themes and full screen
 ambient_mode = true           # blurred, glowing cover behind the site
 taskbar_controls = true       # buttons on the taskbar thumbnail, progress on the taskbar button
 themed_tray_menu = true       # tray menu in the app's look; false: the Windows menu
@@ -188,6 +190,8 @@ size = "medium"              # Lyrics tab text: small, medium, large
 align = "left"               # left, center or right
 duets = false                # a duet by singer: the first on the left, the second on the right
 glow = "normal"              # off (lightest), normal, strong
+theme = "default"            # default (feathertune), bloom, velvet, spark, turntable, sleeve
+immersive_auto = false       # open the immersive view automatically when opening the Lyrics tab
 
 [stage]                      # the full-screen show over the lyrics (Lyrics page)
 translation = true           # the translation under each line, when the lyrics have one

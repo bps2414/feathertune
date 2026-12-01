@@ -37,6 +37,23 @@ pub struct Art {
 }
 
 static LAST: Mutex<Option<Arc<Art>>> = Mutex::new(None);
+/// Cached PNG data URL of `LAST` for lightweight UI previews (settings theme cards), keyed by URL.
+static LAST_DATA_URL: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+/// The last decoded cover as a `data:image/png;base64,...` URL, without doing any network I/O.
+pub fn cached_data_url() -> Option<String> {
+    let art = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+    if let Some((_, data)) =
+        LAST_DATA_URL.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(u, _)| *u == art.url)
+    {
+        return Some(data.clone());
+    }
+    let bytes = png(&art.pixels, art.width, art.height).ok()?;
+    let encoded = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes);
+    let data = format!("data:image/png;base64,{encoded}");
+    *LAST_DATA_URL.lock().unwrap_or_else(|e| e.into_inner()) = Some((art.url.clone(), data.clone()));
+    Some(data)
+}
 
 /// The decoded cover of `url`.
 pub fn load(url: &str) -> std::result::Result<Arc<Art>, String> {

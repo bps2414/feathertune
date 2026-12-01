@@ -1024,6 +1024,7 @@ const load = async () => {
     renderDesktopLyrics(s.desktop_lyrics);
     renderAudio(s.audio);
     renderEffects(s.audio.effect);
+    renderLyricsTheme(s.lyrics.theme, s.preview);
     renderLyricsFont(s.lyrics.font);
     // The Mix tab, and a pair the site asked to open (mix_open).
     loadMix();
@@ -1073,6 +1074,86 @@ for (const input of effectSwitches) {
     set('audio.effect', list.length ? list.join(',') : 'none', input);
   });
 }
+
+// Immersive lyrics themes: 6 rich preview cards using the playing track's real cover and ambient field when available.
+const LYRICS_THEMES = [
+  { id: 'default', name: 'feathertune', desc: 'Deep ink, a thread beside the line' },
+  { id: 'bloom', name: 'Bloom', desc: 'Drifting cover lights, huge type in depth' },
+  { id: 'velvet', name: 'Velvet', desc: 'A warm booklet in serif' },
+  { id: 'spark', name: 'Spark', desc: 'A poster: the sung line alone, giant' },
+  { id: 'turntable', name: 'Turntable', desc: 'The record spins out of its sleeve' },
+  { id: 'sleeve', name: 'Sleeve', desc: 'The whole cover, edge to edge' },
+];
+let currentLyricsTheme = 'default';
+const themeCards = new Map();
+const buildLyricsThemes = () => {
+  const grid = $('lyrics-themes');
+  if (!grid || themeCards.size) return;
+  for (const item of LYRICS_THEMES) {
+    const card = el('button', 'theme-card');
+    card.type = 'button';
+    card.setAttribute('role', 'radio');
+    card.setAttribute('aria-checked', 'false');
+    const preview = el('div', `theme-preview tp-${item.id}`);
+    preview.setAttribute('aria-hidden', 'true');
+    const bg = el('div', 'tp-bg');
+    const scrim = el('div', 'tp-scrim');
+    const left = el('div', 'tp-left');
+    const art = el('div', 'tp-art');
+    const img = el('img');
+    img.alt = '';
+    img.hidden = true;
+    art.append(img);
+    const track = el('div', 'tp-track', 'feathertune');
+    const artist = el('div', 'tp-artist', 'Now playing');
+    left.append(art, track, artist);
+    const lines = el('div', 'tp-lines');
+    const l1 = el('span', '', 'Hold the night still');
+    const l2 = el('span', 'tp-now');
+    l2.append(document.createTextNode('Words light up '), el('em', '', 'as they sing'));
+    const l3 = el('span', 'tp-near', 'Following the voice');
+    const l4 = el('span', '', 'In the cover colors');
+    lines.append(l1, l2, l3, l4);
+    const bar = el('div', 'tp-bar');
+    bar.append(el('i'), el('i', 'tp-play'), el('i'));
+    preview.append(bg, scrim, left, lines, bar);
+    const meta = el('div', 'tc-meta');
+    meta.append(el('div', 'tc-name', item.id === 'default' ? item.name : t(item.name)), el('div', 'tc-desc', t(item.desc)));
+    card.append(preview, meta);
+    card.addEventListener('click', async () => {
+      if (currentLyricsTheme === item.id) return;
+      const prev = currentLyricsTheme;
+      renderLyricsTheme(item.id);
+      if (!(await set('lyrics.theme', item.id, null))) renderLyricsTheme(prev);
+    });
+    themeCards.set(item.id, { card, preview, bg, img, track, artist });
+    grid.append(card);
+  }
+};
+const renderLyricsTheme = (theme, previewData) => {
+  buildLyricsThemes();
+  currentLyricsTheme = themeCards.has(theme) ? theme : 'default';
+  for (const [id, refs] of themeCards) {
+    refs.card.setAttribute('aria-checked', String(id === currentLyricsTheme));
+    if (previewData) {
+      if (previewData.art) {
+        refs.img.src = previewData.art;
+        refs.img.hidden = false;
+      } else {
+        refs.img.hidden = true;
+      }
+      if (previewData.field) {
+        refs.bg.style.backgroundImage = `url(${JSON.stringify(previewData.field)})`;
+        refs.preview.classList.add('has-field');
+      } else {
+        refs.bg.style.backgroundImage = '';
+        refs.preview.classList.remove('has-field');
+      }
+      refs.track.textContent = previewData.title || 'feathertune';
+      refs.artist.textContent = previewData.artist || t('Now playing');
+    }
+  }
+};
 
 // The Lyrics tab's font (settings_fonts): the installed fonts, the free library and imported files.
 const FONT_KINDS = { script: 'Cursive', handwriting: 'Handwriting', display: 'Display', sans: 'Sans serif', serif: 'Serif' };

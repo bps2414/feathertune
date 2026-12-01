@@ -51,7 +51,7 @@ html[data-feathertune-light] #feathertune-lyrics .ft-line:not(.ft-current):not([
 #feathertune-lyrics .ft-line {
   position: relative;
   margin: 0;
-  padding: 10px 0;
+  padding: var(--ft-pad, 10px) 0;
   font-size: clamp(24px, 2.4vw, 40px);
   font-weight: 800;
   line-height: 1.25;
@@ -98,7 +98,7 @@ html[data-feathertune-font] #feathertune-lyrics {
   content: attr(data-text) / '';
   position: absolute;
   z-index: -1;
-  top: 10px;
+  top: var(--ft-pad, 10px);
   left: 0;
   right: 0;
   color: transparent;

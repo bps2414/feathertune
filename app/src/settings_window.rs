@@ -274,9 +274,17 @@ pub fn settings_get(webview: Webview, app: AppHandle) -> Result<Value, String> {
         color_frame(hwnd, theme.map(|t| t.ink));
     }
     let hex = |c: u32| format!("#{c:06x}");
+    let track = app.state::<crate::player::Player>().current().map(|s| s.track);
+    let preview = json!({
+        "art": crate::artwork::cached_data_url(),
+        "field": crate::ambient::cached_field(),
+        "title": track.as_ref().map(|t| t.title.as_str()).unwrap_or(""),
+        "artist": track.as_ref().map(|t| t.artist.as_str()).unwrap_or(""),
+    });
     Ok(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "theme": theme.map(|t| json!({ "ink": hex(t.ink), "glows": t.glows.map(hex) })),
+        "preview": preview,
         "plugins": plugins,
         // null: English, the page's own text.
         "strings": crate::i18n::strings(),
@@ -317,6 +325,8 @@ pub fn settings_get(webview: Webview, app: AppHandle) -> Result<Value, String> {
             "glow": s.lyrics.glow,
             "duets": s.lyrics.duets,
             "font": s.lyrics.font,
+            "theme": s.lyrics.theme(),
+            "immersive_auto": s.lyrics.immersive_auto,
         },
         "stage": { "translation": s.stage.translation },
         "taskbar": { "progress": s.taskbar.progress },
@@ -401,6 +411,7 @@ pub fn settings_set(webview: Webview, app: AppHandle, key: String, value: Value)
                     crate::desktop_lyrics::refresh();
                     crate::miniplayer::refresh();
                 }
+                "immersive_lyrics" => crate::lyrics::push_immersive(&app),
                 "remote" => crate::remote::apply(&app),
                 "sleep_timer" | "controls" => {
                     if !on {
@@ -492,6 +503,18 @@ pub fn settings_set(webview: Webview, app: AppHandle, key: String, value: Value)
             let on = value.as_bool().ok_or("expected true or false")?;
             live.write("lyrics", name, toml_edit::value(on), None, false)?;
             crate::lyrics::republish(&app);
+            Ok(false)
+        }
+        ("lyrics", "theme") => {
+            let v = value.as_str().filter(|v| crate::settings::LYRICS_THEMES.contains(v)).ok_or("unknown value")?;
+            live.write("lyrics", name, toml_edit::value(v), None, false)?;
+            crate::lyrics::push_immersive(&app);
+            Ok(false)
+        }
+        ("lyrics", "immersive_auto") => {
+            let on = value.as_bool().ok_or("expected true or false")?;
+            live.write("lyrics", name, toml_edit::value(on), None, false)?;
+            crate::lyrics::push_immersive(&app);
             Ok(false)
         }
         ("stage", "translation") => {

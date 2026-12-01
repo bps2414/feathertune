@@ -32,6 +32,8 @@
 //! offset_ms = 0                    # moves the lyrics in time; positive: later
 //! translate_to = "auto"            # a line-by-line translation: auto (Windows' language), off, pt, en, es...
 //! font = ""                        # the Lyrics tab's font, from the profile's fonts folder; "": the site's
+//! theme = "default"                # default, bloom, velvet, spark, turntable, sleeve
+//! immersive_auto = false           # open the immersive view automatically on the Lyrics tab
 //!
 //! [stage]                          # the full-screen show over the lyrics (plugin `stage`)
 //! translation = true               # the translation under each line, when the lyrics have one
@@ -175,11 +177,16 @@ pub struct LyricsSettings {
     pub duets: bool,
     /// The Lyrics tab's font: a font in the profile's `fonts` folder (fonts.rs), "" for the site's own.
     pub font: String,
+    /// Visual theme of the immersive lyrics view and Lyrics tab: `LYRICS_THEMES`.
+    pub theme: String,
+    /// Open the immersive lyrics view automatically when switching to the Lyrics tab.
+    pub immersive_auto: bool,
 }
 
 pub const LYRICS_SIZES: &[&str] = &["small", "medium", "large"];
 pub const LYRICS_ALIGNS: &[&str] = &["left", "center", "right"];
 pub const LYRICS_GLOWS: &[&str] = &["off", "normal", "strong"];
+pub const LYRICS_THEMES: &[&str] = &["default", "bloom", "velvet", "spark", "turntable", "sleeve"];
 
 impl Default for LyricsSettings {
     fn default() -> Self {
@@ -194,7 +201,16 @@ impl Default for LyricsSettings {
             glow: "normal".into(),
             duets: false,
             font: String::new(),
+            theme: "default".into(),
+            immersive_auto: false,
         }
+    }
+}
+
+impl LyricsSettings {
+    /// The lyrics theme, `"default"` for anything unknown.
+    pub fn theme(&self) -> &str {
+        if LYRICS_THEMES.contains(&self.theme.as_str()) { &self.theme } else { "default" }
     }
 }
 
@@ -581,6 +597,20 @@ mod tests {
         assert!(s.taskbar.progress);
         let s = Settings::parse("[taskbar]\nprogress = false\n").unwrap();
         assert!(!s.taskbar.progress);
+    }
+
+    #[test]
+    fn lyrics_theme_validates_and_falls_back_to_default() {
+        let s = Settings::parse("").unwrap();
+        assert_eq!(s.lyrics.theme(), "default");
+        assert!(!s.lyrics.immersive_auto);
+        for theme in LYRICS_THEMES {
+            let s = Settings::parse(&format!("[lyrics]\ntheme = \"{theme}\"\nimmersive_auto = true\n")).unwrap();
+            assert_eq!(s.lyrics.theme(), *theme);
+            assert!(s.lyrics.immersive_auto);
+        }
+        let bad = Settings::parse("[lyrics]\ntheme = \"unknown_style\"\n").unwrap();
+        assert_eq!(bad.lyrics.theme(), "default");
     }
 
     #[test]

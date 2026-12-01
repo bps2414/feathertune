@@ -61,6 +61,7 @@ Uma casca desktop leve para Windows de um player de música na web, escrita em R
 
 **Letras**
 - Letras sincronizadas na aba Letra do site, de quatro fontes abertas (Better Lyrics, Unison, lrcmux, LRCLIB), preferindo as sincronizadas palavra por palavra: linhas e palavras acendem conforme são cantadas (o tempo das palavras é estimado pelo ritmo da música quando nenhuma fonte o tem), uma esmaece enquanto a outra aparece, e a lista rola devagar no ritmo da música.
+- Letras imersivas e temas: um visual limpo só com capa e letras (na janela ou em tela cheia, `I` / `F` / `Esc`) com seis temas visuais (`feathertune`, `Bloom`, `Velvet`, `Spark`, `Vinil` com disco e braço e `Capa` de ponta a ponta); a barra some com o mouse parado; sai da frente na hora durante anúncios.
 - Tradução da letra: uma tradução linha a linha embaixo de cada linha (no idioma do Windows por padrão), a da própria fonte quando ela tem, senão uma tradução automática feita para letras; também na letra flutuante e no mini player.
 - Letra flutuante: a linha atual sobre a área de trabalho, deixando o clique passar, palavra por palavra quando a letra tem tempo por palavra.
 - Compartilhar letra como cartão, por um botão na barra de título: escolha quaisquer linhas (pule as que não quiser), escolha um visual, copie ou salve.
@@ -139,6 +140,7 @@ album_color = true            # barra de título, mini player e site com as core
 synced_lyrics = true          # letras sincronizadas na aba Letra, rolando no ritmo; algumas requisições por faixa nova, com cache
 lyrics_translation = true     # uma tradução embaixo de cada linha da letra; uma requisição por faixa nova, com cache
 lyric_effects = true          # pontinhos que se enchem na introdução e nas pausas longas da letra
+immersive_lyrics = true       # visual limpo só com capa e letras, seis temas visuais e tela cheia
 ambient_mode = true           # capa desfocada e brilhante atrás do site
 taskbar_controls = true       # botões na miniatura da barra de tarefas, progresso no botão da barra
 themed_tray_menu = true       # menu da bandeja no visual do app; false: o menu do Windows
@@ -188,6 +190,8 @@ size = "medium"              # texto da aba Letra: small, medium, large
 align = "left"               # left, center ou right
 duets = false                # um dueto por voz: a primeira à esquerda, a segunda à direita
 glow = "normal"              # off (mais leve), normal, strong
+theme = "default"            # default (feathertune), bloom, velvet, spark, turntable, sleeve
+immersive_auto = false       # entrar no modo imersivo automaticamente ao abrir a aba Letra
 
 [stage]                      # o show em tela cheia sobre a letra (página Letras)
 translation = true           # a tradução embaixo de cada linha, quando a letra tem uma

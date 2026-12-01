@@ -59,6 +59,12 @@ const INJECTIONS: &[Injection] = &[
         plugins: &["synced_lyrics"],
     },
     Injection {
+        id: "immersive",
+        js: Some(include_str!("../injections/immersive/page.js")),
+        css: Some(include_str!("../injections/immersive/style.css")),
+        plugins: &["immersive_lyrics"],
+    },
+    Injection {
         id: "ambient",
         js: Some(include_str!("../injections/ambient/page.js")),
         css: Some(include_str!("../injections/ambient/style.css")),
@@ -109,7 +115,19 @@ struct PageState {
 }
 
 fn is_visual(module: &str) -> bool {
-    matches!(module, "theme" | "ambient" | "lyrics" | "lyricsLook" | "lyricsFont" | "stage" | "stageFont" | "perf")
+    matches!(
+        module,
+        "theme"
+            | "ambient"
+            | "lyrics"
+            | "lyricsLook"
+            | "lyricsFont"
+            | "immersive"
+            | "immersiveFont"
+            | "stage"
+            | "stageFont"
+            | "perf"
+    )
 }
 
 /// Gives `module` (a `feathertune.<module>` object with a `set` function) its data. `Value::Null` clears.
@@ -277,7 +295,18 @@ mod tests {
 
     #[test]
     fn visual_and_immediate_modules_split() {
-        for m in ["theme", "ambient", "lyrics", "lyricsLook", "lyricsFont", "stage", "stageFont", "perf"] {
+        for m in [
+            "theme",
+            "ambient",
+            "lyrics",
+            "lyricsLook",
+            "lyricsFont",
+            "immersive",
+            "immersiveFont",
+            "stage",
+            "stageFont",
+            "perf",
+        ] {
             assert!(is_visual(m), "{m}");
         }
         for m in ["audio", "controls", "ext"] {
@@ -291,5 +320,14 @@ mod tests {
         state.values.insert("lyricsFont", "big-base64".repeat(1000));
         state.values.insert("lyricsFont", Value::Null.to_string());
         assert_eq!(state.values.get("lyricsFont").map(String::as_str), Some("null"));
+    }
+
+    #[test]
+    fn page_scripts_avoid_inner_html_for_trusted_types() {
+        for inj in INJECTIONS {
+            if let Some(js) = inj.js {
+                assert!(!js.contains("innerHTML"), "injection {} uses innerHTML", inj.id);
+            }
+        }
     }
 }

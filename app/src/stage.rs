@@ -103,6 +103,29 @@ const FONTS: [BundledFont; 5] = [
     },
 ];
 
+/// The display fonts of the immersive lyrics' themes (`immersiveFont`): the stage's serif and poster ones,
+/// under names of their own, since the stage takes its faces away when its switch goes off.
+pub fn theme_fonts() -> Value {
+    let fonts: Vec<Value> = FONTS
+        .iter()
+        .filter_map(|f| {
+            let family = match f.family {
+                "ft-serif" => "ft-imm-serif",
+                "ft-poster" => "ft-imm-poster",
+                _ => return None,
+            };
+            Some(json!({
+                "family": family,
+                "style": f.style,
+                "weight": f.weight,
+                "stretch": f.stretch,
+                "data": base64::engine::general_purpose::STANDARD.encode(f.bytes),
+            }))
+        })
+        .collect();
+    json!({ "fonts": fonts })
+}
+
 /// Stage backdrop texture parameters (128×128 clamped Gaussian blur: smooth on 4K, ~8 KB PNG).
 const BACKDROP_SIDE: u32 = 128;
 const BACKDROP_SIGMA: f32 = 10.5;

@@ -28,6 +28,7 @@ pub fn toggle(app: &AppHandle) {
     let on = !ON.fetch_xor(true, Ordering::Relaxed);
     crate::diag::log("game mode", if on { "on" } else { "off" });
     crate::lyrics::set_page_paused(app, on);
+    crate::lyrics::push_immersive(app);
     crate::ambient::set_off(app, on);
     crate::desktop_lyrics::set_suspended(app, on);
     if on {

@@ -68,6 +68,8 @@ const FOLLOW_S = 0.25;
 // (CSS px) from the curve. Its clock is set back to the song's when they drift apart by more than DRIFT_MS.
 const GLIDE_TOLERANCE_PX = 0.2;
 const DRIFT_MS = 50;
+// A song time this far from where the glide would have it is a jump (a seek): the glide starts again there.
+const JUMP_MS = 1000;
 // Where the view stays put for at least REST_MS (a line it rests on, the end of the song), the glide
 // ends and holds its place, so the compositor makes no frames meanwhile; it starts again WAKE_MS before
 // the view moves on.
@@ -263,14 +265,6 @@ const build = () => {
   box.addEventListener('mouseleave', () => box.classList.remove('ft-pointing'));
   box.addEventListener('wheel', onManual, { passive: true });
   box.addEventListener('touchmove', onManual, { passive: true });
-  box.addEventListener('click', (e) => {
-    const index = items.indexOf(e.target instanceof Element ? e.target.closest('.ft-line') : null);
-    const video = document.querySelector('video');
-    if (index < 0 || !lines[index].text || !video) return;
-    manualUntil = 0;
-    feathertune.clock.seek(video, lines[index].ms / 1000);
-    sync(video, true);
-  });
   spans = [];
   dots = lines.map(() => null);
   pulses = lines.map(() => null);
@@ -864,12 +858,17 @@ const wake = (v) => {
 // Past its end it holds its place, so only a clock behind that is set.
 const align = (v) => {
   if (!anim) return;
+  const ms = songMs(v);
+  const end = anim.effect.getComputedTiming().endTime;
+  const want = Math.min(ms - animStart, end);
+  const off = Math.abs((anim.currentTime ?? 0) - want);
+  // The song jumped out of what this glide covers (it only goes up to where the view next rests).
+  if (canRun(v) && (off > JUMP_MS || ms - wakeAt > JUMP_MS)) return start(v);
   if (anim.playbackRate !== v.playbackRate) {
     anim.playbackRate = v.playbackRate;
     wake(v);
   }
-  const want = Math.min(songMs(v) - animStart, anim.effect.getComputedTiming().endTime);
-  if (Math.abs((anim.currentTime ?? 0) - want) > DRIFT_MS) anim.currentTime = want;
+  if (off > DRIFT_MS) anim.currentTime = want;
 };
 
 // Ends the glide, leaving the view where it is: what the box was moved goes into the tab's scroll (the
@@ -902,6 +901,43 @@ const onManual = () => {
   manualUntil = Date.now() + MANUAL_SCROLL_MS;
   stop();
 };
+
+// A click on a line seeks to it. Heard on the document while capturing, so nothing in the site can take it
+// first. A press can begin and end on different elements, since the lines glide under the pointer (the
+// click's target is then the box): the line pressed counts. The line may also be under something of the
+// player page, which is not a control.
+const CONTROLS = 'a, button, input, [role="button"], [role="tab"], [role="slider"], tp-yt-paper-tab';
+const lineAt = (e) => {
+  if (!lines || !box?.isConnected || box.hidden || feathertune.covered || !(e.target instanceof Element)) return -1;
+  if (!box.contains(e.target) && (!e.target.closest(PLAYER_PAGE) || e.target.closest(CONTROLS))) return -1;
+  const el = document.elementsFromPoint(e.clientX, e.clientY).find((n) => box.contains(n) && n.closest('.ft-line'));
+  return items.indexOf(el?.closest('.ft-line') ?? null);
+};
+const PRESS_PX = 8;
+let press = null; // the line under the last press, and where
+document.addEventListener(
+  'pointerdown',
+  (e) => {
+    press = e.button === 0 ? { item: items[lineAt(e)], x: e.clientX, y: e.clientY } : null;
+  },
+  true,
+);
+document.addEventListener(
+  'click',
+  (e) => {
+    const p = press;
+    press = null;
+    if (!p?.item || Math.hypot(e.clientX - p.x, e.clientY - p.y) > PRESS_PX) return;
+    const index = items.indexOf(p.item);
+    const video = media();
+    if (index < 0 || !lines?.[index].text || !video) return;
+    manualUntil = 0;
+    feathertune.clock.seek(video, lines[index].ms / 1000);
+    follow();
+    sync(video, true);
+  },
+  true,
+);
 
 // Media events do not bubble, but a capturing listener on the document gets them (same as the bridge).
 const onTime = (e) => {
@@ -986,6 +1022,17 @@ feathertune.lyricsFont = Object.freeze({
 });
 
 feathertune.lyrics = Object.freeze({
+  relayout() {
+    if (!lines || !box) return;
+    stop();
+    centers = null;
+    smooth = null;
+    const v = media();
+    if (v) {
+      follow();
+      sync(v, true);
+    }
+  },
   set(data) {
     const was = box?.parentNode;
     clear();

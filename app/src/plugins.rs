@@ -255,6 +255,20 @@ pub const PLUGINS: &[Plugin] = &[
         legacy: None,
     },
     Plugin {
+        id: "immersive_lyrics",
+        name: "Immersive lyrics",
+        summary: "Clean cover-and-lyrics view with themes and full screen.",
+        description: "Hides the sidebar, search bar and extra tabs to show only the album art, the synced lyrics \
+                      and the player bar, with six visual themes and full screen. Opens from the button in the \
+                      player bar, I or F; Esc leaves. The bar hides while the mouse rests. Steps aside at once while \
+                      an ad plays.",
+        cost: "Not measured yet. Layout and themes run on the compositor; the Turntable spin and Bloom's lights pause \
+               while paused, hidden, minimized or in the background, and with light effects.",
+        default_on: true,
+        live: false,
+        legacy: None,
+    },
+    Plugin {
         id: "ambient_mode",
         name: "Ambient mode",
         summary: "A soft glow of the cover behind the player.",

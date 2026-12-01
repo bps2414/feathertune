@@ -2,6 +2,14 @@
 
 O que mudou em cada versão do feathertune. Os instaladores estão na [página de releases](https://github.com/bps2414/feathertune/releases). (English: [CHANGELOG.md](CHANGELOG.md))
 
+## 1.6.0 — 2026-12-01
+
+- **Letras imersivas:** um visual limpo só com a capa, a letra sincronizada e a barra do player, na janela ou em tela cheia. Abra pelo botão novo na barra do player ou com `I`, use `F` para a tela cheia e `Esc` para sair; a barra some com o mouse parado, e o modo sai da frente na hora durante um anúncio.
+- **Seis temas de letra:** feathertune, Bloom, Velvet, Spark, Vinil (um disco que gira saindo da capa, com um braço que acompanha a música) e Capa (a capa inteira, de ponta a ponta). Escolha nas configurações, com prévias da faixa tocando, ou no próprio modo. Ele também pode abrir sozinho na aba Letra.
+- **A letra acompanha o pulo na música:** o verso cantado continua aceso e no meio depois de ir para outro trecho, sem precisar pausar e dar play de novo.
+- **Clicar num verso pula para ele** também enquanto a letra desliza sob o ponteiro, e no modo imersivo.
+- Ainda não conferido no app rodando: as duas correções da letra neste build, o botão novo em outras escalas de tela e o custo do modo imersivo.
+
 ## 1.5.0 — 2026-12-01
 
 - **Boas-vindas na primeira instalação:** o idioma para onde a letra é traduzida, se o Discord mostra o que você ouve, iniciar com o Windows e os passos até a sua primeira letra sincronizada. Aparece uma vez; quem atualiza não vê.

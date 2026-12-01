@@ -279,6 +279,10 @@ fn main() {
             if page_lyrics || live.plugin("desktop_lyrics") || live.plugin("share_lyrics") || live.plugin("stage") {
                 lyrics::start(app.handle(), &profile, page_lyrics);
             }
+            if live.plugin("immersive_lyrics") {
+                lyrics::push_immersive(app.handle());
+                injections::send(app.handle(), "immersiveFont", &stage::theme_fonts());
+            }
             if page_lyrics && !live.get().lyrics.font.is_empty() {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || fonts::push(&handle));

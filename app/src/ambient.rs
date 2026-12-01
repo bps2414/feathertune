@@ -80,6 +80,11 @@ pub fn set_off(app: &AppHandle, off: bool) {
     send(app);
 }
 
+/// The last pre-blurred ambient background field (`data:image/png;base64,...`), if available.
+pub fn cached_field() -> Option<String> {
+    PAGE.lock().unwrap().1.clone()
+}
+
 fn send(app: &AppHandle) {
     let (off, field, halo) = PAGE.lock().unwrap().clone();
     crate::injections::send(app, "ambient", &json!({ "off": off, "field": field, "halo": halo }));

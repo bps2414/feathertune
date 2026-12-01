@@ -622,5 +622,21 @@
   "Open": "Abrir",
   "Switch profile...": "Trocar de perfil...",
   "Taskbar progress": "Progresso na barra de tarefas",
-  "Show the track's progress on the taskbar button (yellow while paused).": "Mostra o progresso da faixa no botão da barra de tarefas (amarelo enquanto pausado)."
+  "Show the track's progress on the taskbar button (yellow while paused).": "Mostra o progresso da faixa no botão da barra de tarefas (amarelo enquanto pausado).",
+  "Name": "Nome",
+  "Welcome to feathertune": "Boas-vindas ao feathertune",
+  "A few choices, then your music. All of them are in Settings, for later.": "Algumas escolhas e já é a sua música. Todas ficam nas Configurações, para depois.",
+  "Translate lyrics to": "Traduzir a letra para",
+  "A line under each lyric line. Lines already in this language are left as they are.": "Uma linha embaixo de cada linha da letra. As que já estão nesse idioma ficam como estão.",
+  "Show what I play on Discord": "Mostrar o que eu ouço no Discord",
+  "On your Discord profile, while Discord is open on this PC.": "No seu perfil do Discord, enquanto ele está aberto neste PC.",
+  "Install feathertune": "Instalar o feathertune",
+  "Done.": "Feito.",
+  "Sign in on the site": "Entrar na conta, no site",
+  "As in any browser: feathertune never sees your password.": "Como em qualquer navegador: o feathertune nunca vê sua senha.",
+  "Play a song and open its Lyrics tab": "Tocar uma música e abrir a aba Letra",
+  "The words light up as they are sung.": "As palavras acendem enquanto são cantadas.",
+  "Closing the window keeps the music playing in the tray. To quit, right-click the tray icon.": "Fechar a janela deixa a música tocando na bandeja. Para sair, clique com o botão direito no ícone da bandeja.",
+  "Start listening": "Começar a ouvir",
+  "All settings": "Todas as configurações"
 }

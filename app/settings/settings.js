@@ -105,8 +105,29 @@ $('search').nextElementSibling.addEventListener('keydown', (e) => {
   if (tabs.some((t) => t.dataset.tab === hash)) showTab(hash);
 }
 
+// After a first install the app opens the window on Welcome (`#welcome`), without the pages until it is done.
+const welcome = (on) => {
+  document.body.classList.toggle('welcoming', on);
+  $('welcome').hidden = !on;
+};
+$('welcome-translate').append(
+  ...[...document.querySelectorAll('main [data-key="lyrics.translate_to"] option')].map((o) => o.cloneNode(true)),
+);
+welcome(location.hash === '#welcome');
+$('welcome-discord').addEventListener('change', async (e) => {
+  const toggle = e.target;
+  if (!(await set('plugins.discord', toggle.checked, null))) toggle.checked = !toggle.checked;
+});
+// A choice that needs a restart takes it here: nothing plays yet.
+$('welcome-start').addEventListener('click', () => action($('restart').hidden ? 'close' : 'restart'));
+$('welcome-settings').addEventListener('click', () => {
+  welcome(false);
+  load();
+});
+
 // The profile on the title bar was clicked while this window was open.
 window.addEventListener('show-account', () => {
+  welcome(false);
   clearSearch();
   showTab('account');
 });
@@ -986,6 +1007,8 @@ const load = async () => {
     $('version').textContent = s.version;
     renderChangelog(s.changelog, s.updated_from);
     renderPlugins(s.plugins);
+    $('welcome-discord').checked = s.plugins.some((p) => p.id === 'discord' && p.on);
+    $('welcome-discord-row').hidden = !s.discord.built_in && !s.discord.client_id;
     loadRemote();
     // After the strings: it writes texts of its own.
     if (!profilesLoaded) {

@@ -81,12 +81,14 @@ const LAST_VERSION: &str = "last-version.txt";
 static UPDATED_FROM: OnceLock<String> = OnceLock::new();
 /// What's new is still to be shown this run.
 static WHATS_NEW: AtomicBool = AtomicBool::new(false);
+/// Welcome is still to be shown this run.
+static WELCOME: AtomicBool = AtomicBool::new(false);
 /// Account is still to be shown this run.
 static ACCOUNT: AtomicBool = AtomicBool::new(false);
 
 /// Records this version in the install folder (one for all profiles) and notes an update. Only the
 /// installed copy (a build run from `target/` never shows it); `existed`: the main profile had a
-/// `config.toml` before this start, so a first install, which has none, shows nothing.
+/// `config.toml` before this start, so a first install, which has none, gets Welcome instead.
 pub fn note_version(root: &Path, existed: bool) {
     if !crate::updater::installed(root) {
         return;
@@ -107,6 +109,8 @@ pub fn note_version(root: &Path, existed: bool) {
     if updated {
         let _ = UPDATED_FROM.set(before.unwrap_or_default());
         WHATS_NEW.store(true, Ordering::Relaxed);
+    } else if before.is_none() {
+        WELCOME.store(true, Ordering::Relaxed);
     }
 }
 
@@ -115,11 +119,13 @@ pub fn show_account_first() {
     ACCOUNT.store(true, Ordering::Relaxed);
 }
 
-/// Opens the window on Account for a new profile, or on What's new the first time the app shows after
-/// an update.
+/// Opens the window on Account for a new profile, on Welcome after a first install, or on What's new the
+/// first time the app shows after an update.
 pub fn show_whats_new(app: &AppHandle) {
     if ACCOUNT.swap(false, Ordering::Relaxed) {
         open_tab(app, "account");
+    } else if WELCOME.swap(false, Ordering::Relaxed) {
+        open_tab(app, "welcome");
     } else if WHATS_NEW.swap(false, Ordering::Relaxed) {
         open_tab(app, "whats-new");
     }
@@ -630,6 +636,8 @@ pub fn settings_action(webview: Webview, app: AppHandle, action: String) -> Resu
             std::fs::write(&file, crate::diag::report(&app)).map_err(|e| e.to_string())?;
             app.opener().reveal_item_in_dir(&file).map_err(|e| e.to_string())?;
         }
+        // Welcome is done: back to the site.
+        "close" => webview.window().close().map_err(|e| e.to_string())?,
         // The single-instance lock is released on exit, before the new process starts.
         "restart" => {
             crate::profiles::resume();

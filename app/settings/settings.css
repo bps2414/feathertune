@@ -378,6 +378,18 @@ button.secondary { background: rgba(255, 255, 255, 0.1); box-shadow: inset 0 0 0
 #mix-canvas { display: block; width: 100%; height: 150px; margin: 10px 0 4px; border-radius: 8px; background: var(--field); border: 1px solid var(--edge); touch-action: none; cursor: crosshair; }
 #mix-import-text { display: block; width: 100%; margin: 8px 0 0; font: 12px/1.4 ui-monospace, monospace; resize: vertical; }
 
+/* Welcome, after a first install: alone in the window; its button takes the restart prompt's place. */
+#welcome { max-width: 648px; margin: 0 auto; padding: 36px 24px; }
+#welcome h2 { font-size: 28px; }
+.welcoming > header, .welcoming > main, .welcoming #restart { display: none; }
+.welcoming .toasts { left: 16px; }
+.steps { list-style: none; counter-reset: step; display: grid; gap: 14px; margin: 24px 0; padding: 0 2px; }
+.steps li { counter-increment: step; position: relative; min-height: 38px; padding-left: 42px; }
+.steps li::before { content: counter(step); position: absolute; left: 0; top: 5px; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.35); font-size: 13px; }
+.steps li.done::before { content: "✓"; background: var(--accent); border-color: transparent; }
+#welcome .actions { margin-top: 20px; }
+#welcome .actions button { padding: 9px 20px; }
+
 /* Account */
 .profile-card .banner { height: 150px; background: var(--field); }
 .profile-card .banner img { display: block; width: 100%; height: 100%; object-fit: cover; }

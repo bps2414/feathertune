@@ -10,6 +10,36 @@
 <body>
   <div class="glows" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
 
+  <!-- After a first install (#welcome): this alone, in place of the settings (settings.js). -->
+  <div id="welcome" hidden>
+    <h2>Welcome to feathertune</h2>
+    <p class="lead">A few choices, then your music. All of them are in Settings, for later.</p>
+    <div class="group">
+      <div class="setting">
+        <div class="body"><div class="name">Translate lyrics to</div><div class="desc">A line under each lyric line. Lines already in this language are left as they are.</div></div>
+        <select id="welcome-translate" data-key="lyrics.translate_to" aria-label="Translate lyrics to"></select>
+      </div>
+      <div class="setting" id="welcome-discord-row">
+        <div class="body"><div class="name">Show what I play on Discord</div><div class="desc">On your Discord profile, while Discord is open on this PC.</div></div>
+        <input type="checkbox" class="switch" id="welcome-discord" aria-label="Show what I play on Discord">
+      </div>
+      <div class="setting">
+        <div class="body"><div class="name">Start with Windows</div><div class="desc">Starts in the tray when you sign in.</div></div>
+        <input type="checkbox" class="switch" data-key="autostart" aria-label="Start with Windows">
+      </div>
+    </div>
+    <ol class="steps">
+      <li class="done"><div class="name">Install feathertune</div><div class="desc">Done.</div></li>
+      <li><div class="name">Sign in on the site</div><div class="desc">As in any browser: feathertune never sees your password.</div></li>
+      <li><div class="name">Play a song and open its Lyrics tab</div><div class="desc">The words light up as they are sung.</div></li>
+    </ol>
+    <p class="desc">Closing the window keeps the music playing in the tray. To quit, right-click the tray icon.</p>
+    <div class="actions">
+      <button id="welcome-start" type="button">Start listening</button>
+      <button id="welcome-settings" type="button" class="secondary">All settings</button>
+    </div>
+  </div>
+
   <header>
     <h1>Settings</h1>
     <input id="search" type="search" placeholder="Search settings" aria-label="Search settings" autocomplete="off" spellcheck="false">

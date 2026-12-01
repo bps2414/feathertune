@@ -125,6 +125,7 @@ describe('pairing', () => {
     nobody.setPairingQr(qr);
     void nobody.pair('Pixel 9');
     await until(nobody, (s) => s.pairing.status === 'code');
+    for (let i = 0; i < 200 && !pc.pending(); i++) await sleep(10);
     pc.answer(true);
     await until(nobody, (s) => s.status === 'connected');
   });

@@ -2,6 +2,15 @@
 
 What changed in each release of feathertune. Installers are on the [releases page](https://github.com/bps2414/feathertune/releases). (pt-BR: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md))
 
+## 1.7.0 — 2026-12-10
+
+- **A new share editor:** share the song alone (the cover over a background made from its colors, a gradient when the cover has one), lyrics with the cover, or a short video of a part of the song. Open it from the lyrics' share button or from **Share song...** in the tray menu.
+- **Videos and GIFs of the lyrics:** an MP4 or GIF of up to a minute (GIF up to 20 s) with the words lit in time, word by word. They have no sound.
+- **Twelve templates** (Card, Cover, Bloom, Vinyl, Polaroid, Editorial, Receipt, Glass, Brat, Ink, Dark, Paper) in Story, Post, Square and Wide, with fonts, word animations, effects (duotone, dither, halftone, vignette, grain, glow) and saved presets.
+- **Translation in the picture:** below the lyrics or in their place, in the language you choose.
+- **The feathertune mark is optional.**
+- Not verified yet in the running app: MP4 export on every PC (it needs the browser's H.264 encoder), copying to the clipboard, and each template on real tracks.
+
 ## 1.6.1 — 2026-12-01
 
 - **Turntable without the tonearm:** the theme now shows only the cover and the spinning record.

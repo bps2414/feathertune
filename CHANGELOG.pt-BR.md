@@ -2,6 +2,15 @@
 
 O que mudou em cada versão do feathertune. Os instaladores estão na [página de releases](https://github.com/bps2414/feathertune/releases). (English: [CHANGELOG.md](CHANGELOG.md))
 
+## 1.7.0 — 2026-12-10
+
+- **Um editor novo de compartilhar:** compartilhe só a música (a capa sobre um fundo feito das cores dela, em gradiente quando a capa tem um), a letra com a capa ou um vídeo curto de um trecho. Abra pelo botão de compartilhar da letra ou por **Compartilhar música...** no menu da bandeja.
+- **Vídeos e GIFs da letra:** um MP4 ou GIF de até um minuto (o GIF até 20 s) com as palavras acendendo no tempo, palavra por palavra. Eles não têm som.
+- **Doze templates** (Cartão, Capa, Bloom, Vinil, Polaroid, Editorial, Recibo, Vidro, Brat, Tinta, Escuro, Papel) em Story, Post, Quadrado e Largo, com fontes, animações das palavras, efeitos (duotone, dither, halftone, vinheta, grão, brilho) e presets salvos.
+- **Tradução na imagem:** abaixo da letra ou no lugar dela, no idioma que você escolher.
+- **A marca feathertune é opcional.**
+- Ainda não conferido no app rodando: o MP4 em todo PC (precisa do codificador H.264 do navegador), copiar para a área de transferência e cada template em músicas reais.
+
 ## 1.6.1 — 2026-12-01
 
 - **Vinil sem o braço:** o tema agora mostra só a capa e o disco girando.

@@ -548,6 +548,30 @@ fn translate(
     publish(app);
 }
 
+/// A translation into `lang` of the current lines for share lyrics, one entry per line of
+/// `Lyrics::current` (the same lines, in order): the source's own, the one shown, the cached one, else
+/// Unison's (then cached, like the shown one). Blocks: call it from a worker thread.
+pub fn translation_for(app: &AppHandle, lang: &str) -> Result<Vec<Option<String>>, String> {
+    if !TRANSLATION_LANGUAGES.iter().any(|(c, _)| *c == lang) {
+        return Err("unknown language".into());
+    }
+    let found = app.state::<Lyrics>().found.lock().unwrap().as_ref().map(|f| {
+        let ready = own_translation(&f.lines, lang)
+            .or_else(|| f.translation.as_ref().filter(|t| t.lang == lang).map(|t| t.lines.clone()));
+        (f.key.clone(), f.lines.clone(), ready)
+    });
+    let Some((key, lines, ready)) = found else { return Err(crate::i18n::t("No lyrics for this track.").into()) };
+    if let Some(ready) = ready {
+        return Ok(ready);
+    }
+    let state = app.state::<Player>().current().filter(|s| track_key(&s.track) == key);
+    let track = plain(&state.ok_or_else(|| crate::i18n::t("The track changed."))?.track);
+    let dir = app.state::<Live>().profile.join("lyrics-cache");
+    let file = cache_file(&dir, &track, track.duration.round() as u32);
+    machine_translation(&agent(), &file, &lines, lang, &|| true)
+        .ok_or_else(|| crate::i18n::t("The translation is not available now.").into())
+}
+
 fn same_language(tag: &str, lang: &str) -> bool {
     tag.split(['-', '_']).next().is_some_and(|t| t.eq_ignore_ascii_case(lang))
 }

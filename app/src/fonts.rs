@@ -154,6 +154,20 @@ pub fn download(app: &AppHandle, id: &str) -> Result<String, String> {
     Ok((*name).to_owned())
 }
 
+/// The installed fonts' names (share lyrics lists them).
+pub fn names(app: &AppHandle) -> Vec<String> {
+    installed(&dir(app)).into_iter().map(|(n, _)| n).collect()
+}
+
+/// An installed font's file (share lyrics loads it with the FontFace API).
+pub fn bytes(app: &AppHandle, name: &str) -> Result<Vec<u8>, String> {
+    let (_, path) = installed(&dir(app))
+        .into_iter()
+        .find(|(n, _)| same_name(n, name))
+        .ok_or_else(|| crate::i18n::t("unknown font"))?;
+    std::fs::read(path).map_err(|e| e.to_string())
+}
+
 /// Removes an installed font.
 pub fn remove(app: &AppHandle, name: &str) -> Result<(), String> {
     for (n, path) in installed(&dir(app)) {

@@ -103,6 +103,11 @@ const FONTS: [BundledFont; 5] = [
     },
 ];
 
+/// A bundled font's file by its family and style (the share window gets them as files of its own).
+pub fn bundled_font(family: &str, style: &str) -> Option<&'static [u8]> {
+    FONTS.iter().find(|f| f.family == family && f.style == style).map(|f| f.bytes)
+}
+
 /// The display fonts of the immersive lyrics' themes (`immersiveFont`): the stage's serif and poster ones,
 /// under names of their own, since the stage takes its faces away when its switch goes off.
 pub fn theme_fonts() -> Value {

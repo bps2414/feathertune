@@ -37,6 +37,7 @@ mod lyric_view;
 mod lyrics;
 mod miniplayer;
 mod mixes;
+mod mp4;
 mod notify;
 mod player;
 mod plugins;
@@ -197,6 +198,14 @@ fn main() {
             settings_window::settings_fonts,
             settings_window::settings_profiles,
             settings_window::settings_update,
+            share_lyrics::share_get,
+            share_lyrics::share_position,
+            share_lyrics::share_translate,
+            share_lyrics::share_font,
+            share_lyrics::share_prefs,
+            share_lyrics::share_copy,
+            share_lyrics::share_save,
+            share_lyrics::share_reveal,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -437,6 +446,7 @@ fn native_menu(app: &AppHandle, lastfm: Option<&lastfm::LastFm>) -> tauri::Resul
             &MenuItem::with_id(app, "desktop_lyrics", t("Floating lyrics"), true, None::<&str>)?,
             &MenuItem::with_id(app, "desktop_lyrics_lock", t("Lock / unlock floating lyrics"), true, None::<&str>)?,
             &MenuItem::with_id(app, "share_lyrics", t("Share lyrics..."), true, None::<&str>)?,
+            &MenuItem::with_id(app, "share_song", t("Share song..."), true, None::<&str>)?,
             &MenuItem::with_id(app, "stage", t("Stage"), stage::available(), None::<&str>)?,
             &MenuItem::with_id(app, "reload", t("Reload page"), true, None::<&str>)?,
             &PredefinedMenuItem::separator(app)?,
@@ -497,6 +507,7 @@ pub(crate) fn tray_command(app: &AppHandle, id: &str) {
         "desktop_lyrics" => desktop_lyrics::toggle(app),
         "desktop_lyrics_lock" => desktop_lyrics::set_locked(!desktop_lyrics::is_locked()),
         "share_lyrics" => share_lyrics::open(app),
+        "share_song" => share_lyrics::open_song(app),
         "stage" => stage::open(app),
         "reload" => {
             if let Some(site) = app.get_webview("site") {

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-share-prefs"
+description = "Enables the share_prefs command without any pre-configured scope."
+commands.allow = ["share_prefs"]
+
+[[permission]]
+identifier = "deny-share-prefs"
+description = "Denies the share_prefs command without any pre-configured scope."
+commands.deny = ["share_prefs"]

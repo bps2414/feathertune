@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-share-font"
+description = "Enables the share_font command without any pre-configured scope."
+commands.allow = ["share_font"]
+
+[[permission]]
+identifier = "deny-share-font"
+description = "Denies the share_font command without any pre-configured scope."
+commands.deny = ["share_font"]

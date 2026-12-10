@@ -1,1062 +1,389 @@
-//! Share lyrics (plugin `share_lyrics`): a native window to make a picture card of the synced lyrics.
-//! Any lines can be picked, in any number up to `MAX_PICKS`, skipping the ones in between (a skip is
-//! marked on the card); the card is copied to the clipboard or saved as a PNG in Downloads.
+//! Share (plugin `share_lyrics`): an editor window that turns the current track into a picture or a
+//! video to share. Three modes: Song (the cover and the track, no lyrics), Lyrics (any lines, up to eight,
+//! skips marked) and Video (a run of lines, animated word by word on the lyrics'
+//! own times). Templates, the background, the type, the cover and info, a translation into any language,
+//! effects and the video's animation are chosen in the window and can be saved as styles.
 //!
-//! - The lines are the synced lyrics kept in Rust (`lyrics::Lyrics`), taken when the window opens and
-//!   again whenever they change while nothing is picked. The line playing at open is picked already.
-//! - Drawn with Direct2D (gfx.rs) like the mini player. The card is drawn by one function, in card
-//!   DIPs: on screen scaled into the preview, and into a `gfx::Offscreen` at 3× for the picture
-//!   (1080 px wide). It is opaque, so the clipboard's DIB (no alpha) and the PNG look the same.
-//! - Looks: Cover (a soft field of the cover's colors: the cover cut to its center square, shrunk to
-//!   5×5 and blown up again with a cubic filter (artwork::field), on a worker thread), Ink (the album theme's ink and
-//!   glows, as the mini player), Dark, and Paper (light, tinted by the album's glows).
-//!   On every look: the album's dominant color as an accent (quote mark, bar beside the lines, skip
-//!   dots, the note), a drop shadow under the lines, a vignette on Ink and Dark, and a fixed film grain.
-//! - The clipboard gets the picture as a DIB and as "PNG" (which chat apps and browsers prefer).
-//! - Nothing runs while it is open but idle: it repaints on input and on a lyrics change only.
+//! - Our own HTML/CSS/JS (`app/share/`, compiled in), served by the `feathertune` scheme like the settings
+//!   window (settings_window.rs): only the webview labelled `share` gets these files and the `share_*`
+//!   commands (`capabilities/share-window.json`), and each command checks the label too. It is created
+//!   when opened and destroyed when closed, so it costs nothing closed.
+//! - Rust gives it data (`share_get`): the track, the cover file (asked large from its host), the cover's
+//!   backdrop (`artwork::backdrop`: one color, a linear or radial gradient, or a mesh) and colors, the
+//!   synced lines with their word times, the track's measured facts (tempo, first beat, loudness envelope:
+//!   numbers only), the installed fonts and the saved styles (`share.json` in the profile). A translation
+//!   into another language than the Lyrics tab's comes from `share_translate` (lyrics::translation_for).
+//! - The window draws everything on a canvas: the picture and every frame of a video. A video is drawn
+//!   frame by frame, not recorded in real time, so each word lands on its own time; it is encoded with
+//!   WebCodecs (H.264) in the window and put in an MP4 here (mp4.rs), or encoded as a GIF in the window.
+//!   **No audio**: the app never records or re-encodes the page's audio. The window shows where in the
+//!   song the clip starts, so it can be matched with the music where it is posted.
+//! - Files go to Downloads (`share_save`); a picture also to the clipboard, as a DIB and as "PNG"
+//!   (`share_copy`), which chat apps and browsers prefer.
+//! - Nothing runs while it is open but idle: the video preview plays only when asked, and stops while the
+//!   window is hidden.
 
-use std::cell::RefCell;
-use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::{Arc, Mutex, Once};
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
-use tauri::{AppHandle, Manager};
+use base64::Engine;
+use serde_json::{Value, json};
+use tauri::ipc::{InvokeBody, Request};
+use tauri::{AppHandle, Manager, Url, Webview, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
-use windows::Win32::Foundation::{E_FAIL, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT,
-};
-use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_BRUSH_PROPERTIES, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-    D2D1_BITMAP_PROPERTIES, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_EXTEND_MODE_WRAP, D2D1_ROUNDED_RECT,
-    ID2D1BitmapBrush, ID2D1LinearGradientBrush, ID2D1RadialGradientBrush, ID2D1SolidColorBrush,
-};
-use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_LINE_SPACING_METHOD_UNIFORM,
-    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TEXT_METRICS, DWRITE_WORD_WRAPPING_WRAP, IDWriteTextFormat,
-    IDWriteTextLayout,
-};
-use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFOHEADER, GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow,
-};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
+use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFOHEADER};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_ESCAPE, VK_SHIFT};
-use windows::Win32::UI::WindowsAndMessaging::{
-    CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA,
-    GetClientRect, GetWindowLongPtrW, HTCAPTION, HTCLIENT, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND, KillTimer,
-    LoadCursorW, PostMessageW, RegisterClassExW, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetCursor,
-    SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_APP, WM_DESTROY, WM_DPICHANGED,
-    WM_GETICON, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY,
-    WM_NCHITTEST, WM_NCMOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SETICON, WM_TIMER, WNDCLASSEXW, WS_EX_APPWINDOW,
-    WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
-};
-use windows::core::{Error, Result, w};
-use windows_numerics::Matrix3x2;
+use windows::core::w;
 
-use crate::artwork::{self, Art};
-use crate::gfx::{self, Canvas, ICON_FONT, TEXT_FONT, WM_MOUSELEAVE, point, rect, rgb, rgba, with_alpha};
-use crate::i18n::{t, tf};
+use crate::i18n::t;
 use crate::lyrics::{Lyrics, track_key};
 use crate::player::Player;
 use crate::settings::Live;
+use crate::{artwork, mp4};
 
-/// Window size in DIPs.
-const WIDTH: f32 = 880.0;
-const HEIGHT: f32 = 580.0;
-const HEADER: f32 = 72.0;
-/// The list of lines on the left.
-const LIST: D2D_RECT_F = rect(16.0, HEADER, 352.0, HEIGHT - 16.0);
-const ROW: f32 = 38.0;
-/// Where the card preview fits.
-const PREVIEW: D2D_RECT_F = rect(LIST.right + 28.0, HEADER, WIDTH - 28.0, HEIGHT - 76.0);
-const MAX_PICKS: usize = 8;
+pub const LABEL: &str = "share";
+const ORIGIN: &str = "http://feathertune.localhost";
+/// The cover is asked this large from hosts that scale it.
+const COVER_SIDE: u32 = 1200;
+const PREFS_FILE: &str = "share.json";
+const MAX_PREFS_BYTES: usize = 512 * 1024;
+/// A saved file at most (a 60 s video at a high bitrate is well under it).
+const MAX_FILE_BYTES: usize = 512 * 1024 * 1024;
+const MAX_PICTURE_SIDE: u32 = 8192;
 
-/// The card, in its own DIPs.
-const CARD_W: f32 = 360.0;
-const PAD: f32 = 34.0;
-const ART: f32 = 56.0;
-const ART_RADIUS: f32 = 12.0;
-const LYRIC_SIZE: f32 = 26.0;
-const LINE_GAP: f32 = 12.0;
-/// The footer under the lines: a hairline and the album.
-const FOOTER: f32 = 58.0;
-/// The room a skip takes on the card.
-const SKIP: f32 = 26.0;
-/// The picture is the card at this scale: 1080 px wide.
-const EXPORT_SCALE: f32 = 3.0;
-const MAX_EXPORT_HEIGHT: i32 = 8192;
-/// The side of the Cover look's color field.
-const FIELD: u32 = 48;
-/// Side of the film grain tile, in pixels.
-const GRAIN: u32 = 96;
+const FILES: &[(&str, &str, &[u8])] = &[
+    ("/", "text/html; charset=utf-8", include_bytes!("../share/index.html")),
+    ("/share.css", "text/css; charset=utf-8", include_bytes!("../share/share.css")),
+    ("/share.js", "text/javascript; charset=utf-8", include_bytes!("../share/share.js")),
+    ("/render.js", "text/javascript; charset=utf-8", include_bytes!("../share/render.js")),
+    ("/export.js", "text/javascript; charset=utf-8", include_bytes!("../share/export.js")),
+];
 
-const WM_UPDATE: u32 = WM_APP + 6;
-const STATUS_TIMER: usize = 0xfeb1;
-const STATUS_MS: u32 = 2600;
+/// The window's file at `path`: its own, or one of the stage's bundled fonts (`/fonts/<family>[-italic].woff2`).
+pub fn file(path: &str) -> Option<(&'static str, &'static [u8])> {
+    if let Some((_, mime, body)) = FILES.iter().find(|(p, _, _)| *p == path) {
+        return Some((mime, body));
+    }
+    let name = path.strip_prefix("/fonts/")?.strip_suffix(".woff2")?;
+    let (family, style) = name.strip_suffix("-italic").map_or((name, "normal"), |f| (f, "italic"));
+    crate::stage::bundled_font(family, style).map(|bytes| ("font/woff2", bytes))
+}
 
-/// The open window, 0 when closed. Only the main thread creates and destroys it.
-static WINDOW: AtomicIsize = AtomicIsize::new(0);
+static APP: OnceLock<AppHandle> = OnceLock::new();
+/// The cover last sent: (artwork URL, data URL, backdrop, colors).
+static COVER: Mutex<Option<(String, Value, Value, Value)>> = Mutex::new(None);
+/// The files saved while the app runs: the only ones `share_reveal` shows.
+static SAVED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-/// Opens the window, or brings it to the front. Does nothing when the plugin is off.
+/// Opens the window on Lyrics, or brings it to the front. Does nothing when the plugin is off.
 pub fn open(app: &AppHandle) {
+    open_mode(app, "lyrics");
+}
+
+/// Opens the window on Song.
+pub fn open_song(app: &AppHandle) {
+    open_mode(app, "song");
+}
+
+/// `mode` is a fixed word (it goes into a script as it is).
+fn open_mode(app: &AppHandle, mode: &'static str) {
     if !app.state::<Live>().plugin("share_lyrics") {
         return;
     }
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        let open = WINDOW.load(Ordering::Relaxed);
-        if open != 0 {
-            unsafe {
-                let _ = ShowWindow(HWND(open as _), SW_SHOW);
-                let _ = SetForegroundWindow(HWND(open as _));
+    let _ = APP.set(app.clone());
+    if let Some(w) = app.get_webview_window(LABEL) {
+        let _ = w.eval(format!("window.dispatchEvent(new CustomEvent('share-mode', {{ detail: '{mode}' }}))"));
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        return;
+    }
+    // Built off the main thread: creating a webview from inside an event handler can deadlock on Windows.
+    let app = app.clone();
+    let url: Url = format!("{ORIGIN}/#{mode}").parse().expect("static URL");
+    std::thread::spawn(move || {
+        let live = app.state::<Live>();
+        let main =
+            app.get_window("main").filter(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false));
+        let builder = WebviewWindowBuilder::new(&app, LABEL, WebviewUrl::CustomProtocol(url))
+            .title(t("Share"))
+            .inner_size(1240.0, 800.0)
+            .min_inner_size(900.0, 600.0)
+            .visible(false)
+            .theme(Some(tauri::Theme::Dark))
+            .data_directory(live.profile.clone())
+            .additional_browser_args(&live.browser_args)
+            .on_navigation(|url| url.origin().ascii_serialization() == ORIGIN)
+            .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+        match builder.build() {
+            Ok(window) => {
+                crate::settings_window::place(&window, main.as_ref());
+                let _ = window.show();
+                let _ = window.set_focus();
             }
-        } else if let Err(e) = unsafe { create(&handle) } {
-            eprintln!("share lyrics unavailable: {e}");
+            Err(e) => eprintln!("share window: {e}"),
         }
     });
 }
 
 /// Closes the window if it is open (game mode). Any thread.
 pub fn close(app: &AppHandle) {
-    let _ = app.run_on_main_thread(|| {
-        let hwnd = WINDOW.load(Ordering::Relaxed);
-        if hwnd != 0 {
-            let _ = unsafe { DestroyWindow(HWND(hwnd as _)) };
-        }
-    });
+    if let Some(w) = app.get_webview_window(LABEL) {
+        let _ = w.destroy();
+    }
 }
 
-/// The lyrics changed (lyrics.rs). Any thread.
+/// The lyrics changed (lyrics.rs): the open window asks `share_get` again. Any thread.
 pub fn refresh() {
-    let hwnd = WINDOW.load(Ordering::Relaxed);
-    if hwnd != 0 {
-        unsafe {
-            let _ = PostMessageW(Some(HWND(hwnd as _)), WM_UPDATE, WPARAM(0), LPARAM(0));
+    if let Some(w) = APP.get().and_then(|app| app.get_webview_window(LABEL)) {
+        let _ = w.eval("window.dispatchEvent(new Event('share-refresh'))");
+    }
+}
+
+fn guard(webview: &Webview) -> Result<(), String> {
+    if webview.label() == LABEL { Ok(()) } else { Err("not allowed".into()) }
+}
+
+/// The picture file's kind from its first bytes, for a data URL.
+fn image_mime(bytes: &[u8]) -> Option<&'static str> {
+    match bytes {
+        [0xff, 0xd8, ..] => Some("image/jpeg"),
+        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// The cover of `url` as a data URL, its backdrop and its colors (kept for the last cover).
+fn cover(url: &str) -> (Value, Value, Value) {
+    if let Some((_, data, backdrop, colors)) = COVER.lock().unwrap().as_ref().filter(|c| c.0 == url) {
+        return (data.clone(), backdrop.clone(), colors.clone());
+    }
+    let art = artwork::load(url).map_err(|e| eprintln!("share: artwork not loaded: {e}")).ok();
+    let file = artwork::fetch(url, COVER_SIDE)
+        .map_err(|e| eprintln!("share: large cover not loaded: {e}"))
+        .ok()
+        .and_then(|bytes| image_mime(&bytes).map(|mime| (mime, bytes)))
+        .or_else(|| {
+            art.as_ref()
+                .and_then(|a| artwork::png(&unpremultiply(&a.pixels), a.width, a.height).ok())
+                .map(|b| ("image/png", b))
+        });
+    let data = file.map_or(Value::Null, |(mime, bytes)| {
+        json!(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+    });
+    let backdrop = art.as_ref().map_or(Value::Null, |a| json!(artwork::backdrop(a)));
+    let colors = art.as_ref().map_or(Value::Null, |a| crate::album_color::share_colors(a));
+    if !data.is_null() {
+        *COVER.lock().unwrap() = Some((url.to_owned(), data.clone(), backdrop.clone(), colors.clone()));
+    }
+    (data, backdrop, colors)
+}
+
+/// Premultiplied BGRA to straight (what `artwork::png` takes).
+fn unpremultiply(pixels: &[u8]) -> Vec<u8> {
+    let mut out = pixels.to_vec();
+    for px in out.as_chunks_mut::<4>().0 {
+        if px[3] > 0 && px[3] < 255 {
+            let a = f32::from(px[3]);
+            for c in &mut px[..3] {
+                *c = (f32::from(*c) * 255.0 / a).round().min(255.0) as u8;
+            }
         }
     }
+    out
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Look {
-    Cover,
-    Ink,
-    Dark,
-    Paper,
+fn prefs_path(app: &AppHandle) -> PathBuf {
+    app.state::<Live>().profile.join(PREFS_FILE)
 }
 
-impl Look {
-    fn name(self) -> &'static str {
-        match self {
-            Look::Cover => t("Cover"),
-            Look::Ink => t("Ink"),
-            Look::Dark => t("Dark"),
-            Look::Paper => t("Paper"),
+/// Everything the window shows. Worker thread (it may download the cover).
+fn snapshot(app: &AppHandle) -> Value {
+    let state = app.state::<Player>().current();
+    let synced = app.state::<Lyrics>().current();
+    let target = crate::lyrics::translation_target(&app.state::<Live>().get());
+    let mut track = Value::Null;
+    let (mut cover_data, mut backdrop, mut colors) = (Value::Null, Value::Null, Value::Null);
+    let mut lines = Vec::new();
+    let (mut source, mut estimated, mut translated) = (None, false, None);
+    let mut facts = Value::Null;
+    let (mut position, mut paused) = (0.0, true);
+    if let Some(s) = &state {
+        let key = track_key(&s.track);
+        track = json!({
+            "key": key,
+            "title": s.track.title,
+            "artist": s.track.artist,
+            "album": s.track.album,
+            "duration": s.track.duration,
+        });
+        position = s.position_now() * 1000.0;
+        paused = s.paused;
+        if let Some(url) = &s.track.artwork {
+            (cover_data, backdrop, colors) = cover(url);
+        }
+        if let Some(synced) = synced.filter(|l| l.key == key) {
+            source = Some(synced.source);
+            estimated = synced.estimated;
+            translated = synced.translated.and(target.clone());
+            lines = synced
+                .lines
+                .iter()
+                .map(|l| {
+                    let words: Vec<Value> = l.words.iter().map(|(ms, w)| json!([ms, w])).collect();
+                    json!({
+                        "ms": l.ms,
+                        "end": l.end,
+                        "text": l.text,
+                        "words": words,
+                        "translation": l.translation,
+                        "voice": l.voice,
+                    })
+                })
+                .collect();
+        }
+        if let Some(f) = s.track.id.as_deref().and_then(|id| app.state::<crate::audio_facts::Store>().load(id)) {
+            facts = json!({
+                "bpm": f.bpm,
+                "beat_offset_ms": f.beat_offset_ms,
+                "envelope": f.envelope,
+            });
         }
     }
+    let prefs = std::fs::read(prefs_path(app))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .unwrap_or(Value::Null);
+    json!({
+        "strings": crate::i18n::strings(),
+        "language": crate::i18n::language(),
+        "track": track,
+        "cover": cover_data,
+        "backdrop": backdrop,
+        "colors": colors,
+        "lines": lines,
+        "source": source,
+        "estimated": estimated,
+        "translated": translated,
+        "position": position,
+        "paused": paused,
+        "facts": facts,
+        "languages": crate::lyrics::TRANSLATION_LANGUAGES.iter().map(|(c, n)| json!([c, n])).collect::<Vec<_>>(),
+        "fonts": crate::fonts::names(app),
+        "prefs": prefs,
+    })
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Button {
-    Close,
-    Look,
-    Clear,
-    Save,
-    Copy,
+#[tauri::command]
+pub async fn share_get(webview: Webview, app: AppHandle) -> Result<Value, String> {
+    guard(&webview)?;
+    tauri::async_runtime::spawn_blocking(move || snapshot(&app)).await.map_err(|e| e.to_string())
 }
 
-const BUTTONS: [Button; 5] = [Button::Close, Button::Look, Button::Clear, Button::Save, Button::Copy];
-
-#[derive(Clone, Copy, PartialEq)]
-enum Target {
-    Row(usize),
-    Button(Button),
+/// Where the player is now, for the preview that follows it.
+#[tauri::command]
+pub fn share_position(webview: Webview, app: AppHandle) -> Result<Value, String> {
+    guard(&webview)?;
+    Ok(app.state::<Player>().current().map_or(
+        Value::Null,
+        |s| json!({ "key": track_key(&s.track), "position": s.position_now() * 1000.0, "paused": s.paused }),
+    ))
 }
 
-fn button_rect(b: Button) -> D2D_RECT_F {
-    let (top, bottom) = (HEIGHT - 58.0, HEIGHT - 22.0);
-    match b {
-        Button::Close => rect(WIDTH - 52.0, 16.0, WIDTH - 16.0, 52.0),
-        Button::Look => rect(PREVIEW.left, top, PREVIEW.left + 128.0, bottom),
-        Button::Clear => rect(PREVIEW.left + 136.0, top, PREVIEW.left + 212.0, bottom),
-        Button::Save => rect(WIDTH - 248.0, top, WIDTH - 156.0, bottom),
-        Button::Copy => rect(WIDTH - 148.0, top, WIDTH - 28.0, bottom),
+/// The current lines in `lang`, one entry per line.
+#[tauri::command]
+pub async fn share_translate(webview: Webview, app: AppHandle, lang: String) -> Result<Vec<Option<String>>, String> {
+    guard(&webview)?;
+    tauri::async_runtime::spawn_blocking(move || crate::lyrics::translation_for(&app, &lang))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// An installed font's file.
+#[tauri::command]
+pub fn share_font(webview: Webview, app: AppHandle, name: String) -> Result<tauri::ipc::Response, String> {
+    guard(&webview)?;
+    crate::fonts::bytes(&app, &name).map(tauri::ipc::Response::new)
+}
+
+/// Saves the window's choices and styles.
+#[tauri::command]
+pub fn share_prefs(webview: Webview, app: AppHandle, prefs: Value) -> Result<(), String> {
+    guard(&webview)?;
+    let bytes = serde_json::to_vec(&prefs).map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_PREFS_BYTES {
+        return Err(t("Too many styles saved.").into());
+    }
+    std::fs::write(prefs_path(&app), bytes).map_err(|e| e.to_string())
+}
+
+fn raw_body<'a>(request: &'a Request<'_>) -> Result<&'a [u8], String> {
+    match request.body() {
+        InvokeBody::Raw(bytes) if !bytes.is_empty() && bytes.len() <= MAX_FILE_BYTES => Ok(bytes),
+        _ => Err("expected a file".into()),
     }
 }
 
-fn inside(r: D2D_RECT_F, x: f32, y: f32) -> bool {
-    (r.left..r.right).contains(&x) && (r.top..r.bottom).contains(&y)
+fn header<'a>(request: &'a Request<'_>, name: &str) -> &'a str {
+    request.headers().get(name).and_then(|v| v.to_str().ok()).unwrap_or_default()
 }
 
-/// The track and its lines when the window took them.
-#[derive(Default)]
-struct Snapshot {
-    title: String,
-    artist: String,
-    album: String,
-    artwork: Option<String>,
-    theme: Option<gfx::Theme>,
-    /// The lines with text (instrumental gaps left out), with their times.
-    rows: Vec<(u32, String)>,
-}
-
-/// The cover and its color field, loaded by a worker thread.
-struct Media {
-    url: String,
-    art: Arc<Art>,
-    /// `FIELD` × `FIELD`, premultiplied BGRA.
-    field: Option<Vec<u8>>,
-}
-
-/// The card's text, laid out for the current picks.
-struct Card {
-    lines: Vec<(IDWriteTextLayout, f32)>,
-    /// Where a skip mark goes.
-    skips: Vec<f32>,
-    /// Bottom of the last line.
-    bottom: f32,
-    /// Nothing picked: `lines` holds the hint.
-    hint: bool,
-    height: f32,
-}
-
-/// What the card needs on one render target, kept between frames of that target.
-#[derive(Default)]
-struct CardBrushes {
-    generation: u32,
-    url: String,
-    art: Option<ID2D1BitmapBrush>,
-    field: Option<ID2D1BitmapBrush>,
-    shade: Option<ID2D1LinearGradientBrush>,
-    spot: Option<ID2D1RadialGradientBrush>,
-    /// Darkens the bottom of the card.
-    vignette: Option<ID2D1RadialGradientBrush>,
-    /// The bar beside the lines, with the accent it was made for.
-    bar: Option<(u32, ID2D1LinearGradientBrush)>,
-    /// A fine film grain, tiled.
-    grain: Option<ID2D1BitmapBrush>,
-    /// The inner edge of the card; also the note's color.
-    edge: Option<ID2D1SolidColorBrush>,
-    glows: gfx::GlowSets,
-}
-
-struct Formats {
-    heading: IDWriteTextFormat,
-    small: IDWriteTextFormat,
-    row: IDWriteTextFormat,
-    icons: IDWriteTextFormat,
-    small_icons: IDWriteTextFormat,
-    button: IDWriteTextFormat,
-    status: IDWriteTextFormat,
-    card_title: IDWriteTextFormat,
-    card_artist: IDWriteTextFormat,
-    lyric: IDWriteTextFormat,
-    quote: IDWriteTextFormat,
-    footer: IDWriteTextFormat,
-}
-
-struct Share {
-    app: AppHandle,
-    surface: gfx::Surface,
-    formats: Formats,
-    snapshot: Snapshot,
-    media: Arc<Mutex<Option<Arc<Media>>>>,
-    /// Rows picked, in order.
-    picks: Vec<usize>,
-    /// The last row clicked, where a shift-click range starts.
-    anchor: Option<usize>,
-    card: Option<Card>,
-    look: Look,
-    /// The look was picked by hand; otherwise it follows the best one available.
-    look_chosen: bool,
-    brushes: CardBrushes,
-    scroll: f32,
-    hover: Option<Target>,
-    pressed: Option<Target>,
-    tracking: bool,
-    status: Option<String>,
-}
-
-type Cell = RefCell<Share>;
-
-fn with_share<R>(hwnd: HWND, f: impl FnOnce(&mut Share) -> R) -> Option<R> {
-    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Cell;
-    if ptr.is_null() {
+/// A PNG's size from its header.
+fn png_size(png: &[u8]) -> Option<(u32, u32)> {
+    if png.len() < 24 || &png[..8] != b"\x89PNG\r\n\x1a\n" || &png[12..16] != b"IHDR" {
         return None;
     }
-    let mut guard = unsafe { &*ptr }.try_borrow_mut().ok()?;
-    Some(f(&mut guard))
+    let w = u32::from_be_bytes(png[16..20].try_into().ok()?);
+    let h = u32::from_be_bytes(png[20..24].try_into().ok()?);
+    (w > 0 && h > 0 && w <= MAX_PICTURE_SIDE && h <= MAX_PICTURE_SIDE).then_some((w, h))
 }
 
-unsafe fn create(app: &AppHandle) -> Result<()> {
-    static REGISTER: Once = Once::new();
-    let instance = unsafe { GetModuleHandleW(None)? };
-    let class = w!("feathertune-share-lyrics");
-    REGISTER.call_once(|| unsafe {
-        let wc = WNDCLASSEXW {
-            cbSize: size_of::<WNDCLASSEXW>() as u32,
-            style: CS_HREDRAW | CS_VREDRAW,
-            lpfnWndProc: Some(wndproc),
-            hInstance: instance.into(),
-            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            lpszClassName: class,
-            ..Default::default()
-        };
-        RegisterClassExW(&wc);
+/// Puts the picture (a PNG, opaque) on the clipboard.
+#[tauri::command]
+pub fn share_copy(webview: Webview, request: Request<'_>) -> Result<(), String> {
+    guard(&webview)?;
+    let png = raw_body(&request)?;
+    let (w, h) = png_size(png).ok_or("not a picture")?;
+    let pixels = artwork::cover(png, w, h).map_err(|e| e.to_string())?;
+    // CF_DIB: a header and the rows bottom-up.
+    let header = BITMAPINFOHEADER {
+        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: w as i32,
+        biHeight: h as i32,
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB.0,
+        biSizeImage: w * h * 4,
+        ..Default::default()
+    };
+    let mut dib = Vec::with_capacity(size_of::<BITMAPINFOHEADER>() + pixels.len());
+    dib.extend_from_slice(unsafe {
+        std::slice::from_raw_parts((&header as *const BITMAPINFOHEADER).cast::<u8>(), size_of::<BITMAPINFOHEADER>())
     });
-    let font = gfx::text_format;
-    let lyric =
-        font("Segoe UI Variable Display", LYRIC_SIZE, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+    for row in pixels.chunks_exact(w as usize * 4).rev() {
+        dib.extend_from_slice(row);
+    }
+    let owner = webview.window().hwnd().ok().map(|h| HWND(h.0));
     unsafe {
-        lyric.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
-        lyric.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
-        lyric.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, LYRIC_SIZE * 1.22, LYRIC_SIZE)?;
-    }
-    let formats = Formats {
-        heading: font("Segoe UI Variable Display", 20.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-        small: font(TEXT_FONT, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-        row: font(TEXT_FONT, 14.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-        icons: font(ICON_FONT, 12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?,
-        small_icons: font(ICON_FONT, 10.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER)?,
-        button: font(TEXT_FONT, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?,
-        status: font(TEXT_FONT, 12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
-        card_title: font("Segoe UI Variable Text", 16.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-        card_artist: font("Segoe UI Variable Text", 13.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-        lyric,
-        quote: font("Georgia", 96.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
-        footer: font("Segoe UI Variable Text", 11.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING)?,
-    };
-    let share = Share {
-        app: app.clone(),
-        surface: gfx::Surface::default(),
-        formats,
-        snapshot: Snapshot::default(),
-        media: Arc::default(),
-        picks: Vec::new(),
-        anchor: None,
-        card: None,
-        look: Look::Dark,
-        look_chosen: false,
-        brushes: CardBrushes::default(),
-        scroll: 0.0,
-        hover: None,
-        pressed: None,
-        tracking: false,
-        status: None,
-    };
-    let mut slot = Some(Box::new(RefCell::new(share)));
-    // On success WM_NCCREATE takes the box (freed in WM_NCDESTROY).
-    let hwnd = unsafe {
-        CreateWindowExW(
-            WS_EX_APPWINDOW,
-            class,
-            w!("Share lyrics"),
-            WS_POPUP | WS_SYSMENU | WS_MINIMIZEBOX,
-            0,
-            0,
-            1,
-            1,
-            None,
-            None,
-            Some(instance.into()),
-            Some((&raw mut slot).cast()),
-        )?
-    };
-    WINDOW.store(hwnd.0 as isize, Ordering::Relaxed);
-    with_share(hwnd, |s| {
-        s.take_snapshot(hwnd, true);
-        s.look = s.looks()[0];
-    });
-    unsafe {
-        place(app, hwnd);
-        gfx::round_corners(hwnd);
-        // The app's icon on the taskbar button and in Alt+Tab.
-        if let Some(main) = app.get_window("main").and_then(|w| w.hwnd().ok()) {
-            for size in [ICON_BIG, ICON_SMALL] {
-                let icon = SendMessageW(HWND(main.0), WM_GETICON, Some(WPARAM(size as usize)), None);
-                SendMessageW(hwnd, WM_SETICON, Some(WPARAM(size as usize)), Some(LPARAM(icon.0)));
-            }
-        }
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
-    }
-    Ok(())
-}
-
-/// Centered on the main window's monitor, sized for that monitor's DPI.
-unsafe fn place(app: &AppHandle, hwnd: HWND) {
-    let main = app.get_window("main").and_then(|w| w.hwnd().ok()).map(|h| HWND(h.0)).unwrap_or(hwnd);
-    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-    let _ = unsafe { GetMonitorInfoW(MonitorFromWindow(main, MONITOR_DEFAULTTOPRIMARY), &mut info) };
-    let work = info.rcWork;
-    gfx::place_in_work_area(hwnd, work, WIDTH, HEIGHT, |w, h, _| {
-        (work.left + (work.right - work.left - w) / 2, work.top + (work.bottom - work.top - h) / 2)
-    });
-}
-
-/// Loads the cover and makes its color field. Worker thread.
-fn load_media(hwnd: isize, url: String, media: Arc<Mutex<Option<Arc<Media>>>>) {
-    std::thread::spawn(move || {
-        let art = match artwork::load(&url) {
-            Ok(a) => a,
-            Err(e) => {
-                eprintln!("share lyrics: artwork not loaded: {e}");
-                return;
-            }
-        };
-        let field =
-            artwork::field(&art, 5, FIELD, 1.3, 1.0).map_err(|e| eprintln!("share lyrics: no color field: {e}")).ok();
-        *media.lock().unwrap() = Some(Arc::new(Media { url, art, field }));
-        unsafe {
-            let _ = PostMessageW(Some(HWND(hwnd as _)), WM_UPDATE, WPARAM(0), LPARAM(0));
-        }
-    });
-}
-
-/// A brush of BGRA premultiplied pixels, smoothly scaled.
-fn bitmap_brush(c: &Canvas, width: u32, height: u32, pixels: &[u8]) -> Option<ID2D1BitmapBrush> {
-    let props = D2D1_BITMAP_PROPERTIES {
-        pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-        dpiX: 96.0,
-        dpiY: 96.0,
-    };
-    let brush = D2D1_BITMAP_BRUSH_PROPERTIES {
-        extendModeX: D2D1_EXTEND_MODE_CLAMP,
-        extendModeY: D2D1_EXTEND_MODE_CLAMP,
-        interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-    };
-    unsafe {
-        let size = D2D_SIZE_U { width, height };
-        let bitmap = c.target.CreateBitmap(size, Some(pixels.as_ptr() as _), width * 4, &props).ok()?;
-        c.target.CreateBitmapBrush(&bitmap, Some(&brush), None).ok()
-    }
-}
-
-impl CardBrushes {
-    /// Rebuilds what belongs to another target or another cover.
-    fn sync(&mut self, c: &Canvas, expected: Option<&str>, media: Option<&Media>) {
-        if self.generation != c.generation {
-            self.generation = c.generation;
-            self.url.clear();
-            self.shade = c.linear(point(0.0, 0.0), point(0.0, 1.0), rgba(0, 0.28), rgba(0, 0.62));
-            self.spot = c.radial(rgb(0xffffff));
-            self.vignette = c.radial(rgb(0));
-            self.bar = None;
-            self.grain = grain_brush(c);
-            self.edge = c.solid(rgb(0xffffff));
-        }
-        let media = media.filter(|m| Some(m.url.as_str()) == expected);
-        let url = media.map_or("", |m| m.url.as_str());
-        if self.url != url {
-            self.url = url.to_owned();
-            self.art = media.and_then(|m| bitmap_brush(c, m.art.width, m.art.height, &m.art.pixels));
-            self.field = media.and_then(|m| m.field.as_ref()).and_then(|f| bitmap_brush(c, FIELD, FIELD, f));
-        }
-    }
-}
-
-/// A tile of faint white and black specks (premultiplied BGRA), fixed seed so every picture matches.
-fn grain_brush(c: &Canvas) -> Option<ID2D1BitmapBrush> {
-    let mut seed = 0x9e37_79b9u32;
-    let mut next = || {
-        seed ^= seed << 13;
-        seed ^= seed >> 17;
-        seed ^= seed << 5;
-        seed
-    };
-    let mut pixels = vec![0u8; (GRAIN * GRAIN * 4) as usize];
-    for px in pixels.as_chunks_mut::<4>().0 {
-        let r = next();
-        let alpha = ((r & 0xff) as f32 * 0.07) as u8;
-        let value = if r & 0x100 == 0 { alpha } else { 0 };
-        *px = [value, value, value, alpha];
-    }
-    let brush = bitmap_brush(c, GRAIN, GRAIN, &pixels)?;
-    unsafe {
-        brush.SetExtendModeX(D2D1_EXTEND_MODE_WRAP);
-        brush.SetExtendModeY(D2D1_EXTEND_MODE_WRAP);
-        // Half a DIP per speck: a pixel and a half in the 3x picture.
-        brush.SetTransform(&Matrix3x2 { M11: 0.5, M12: 0.0, M21: 0.0, M22: 0.5, M31: 0.0, M32: 0.0 });
-    }
-    Some(brush)
-}
-
-/// A beamed pair of eighth notes in a 12 x 12 box at `x`, `y`.
-fn note(c: &Canvas, brush: &ID2D1SolidColorBrush, x: f32, y: f32, color: D2D1_COLOR_F) {
-    unsafe {
-        brush.SetColor(&color);
-        for head in [x + 2.6, x + 9.4] {
-            let e = D2D1_ELLIPSE { point: point(head, y + 10.0), radiusX: 2.6, radiusY: 2.0 };
-            c.target.FillEllipse(&e, brush);
-        }
-    }
-    for stem in [x + 4.0, x + 10.8] {
-        c.fill(rect(stem, y + 1.0, stem + 1.2, y + 10.0), color);
-    }
-    c.fill(rect(x + 4.0, y + 1.0, x + 12.0, y + 3.4), color);
-}
-
-/// The glows of a theme on the card: center, radii (fractions of the card width) and strength.
-fn card_glows(h: f32) -> [(f32, f32, f32, f32, f32); 4] {
-    [
-        (CARD_W * 0.95, 0.0, 0.95, 0.7, 0.6),
-        (0.0, h * 0.72, 0.8, 0.75, 0.5),
-        (CARD_W, h, 0.7, 0.55, 0.45),
-        (CARD_W * 0.3, h * 0.3, 0.55, 0.45, 0.22),
-    ]
-}
-
-/// A color as 0xRRGGBB, to tell brushes apart.
-fn hex(c: D2D1_COLOR_F) -> u32 {
-    let ch = |v: f32| (v * 255.0).round() as u32;
-    ch(c.r) << 16 | ch(c.g) << 8 | ch(c.b)
-}
-
-/// Draws the card at the origin, `CARD_W` × `card.height` DIPs.
-fn draw_card(
-    c: &Canvas,
-    card: &Card,
-    look: Look,
-    snap: &Snapshot,
-    media: Option<&Media>,
-    f: &Formats,
-    b: &mut CardBrushes,
-) {
-    let media = media.filter(|m| Some(&m.url) == snap.artwork.as_ref());
-    b.sync(c, snap.artwork.as_deref(), media);
-    let h = card.height;
-    let full = rect(0.0, 0.0, CARD_W, h);
-    let theme = snap.theme;
-    let ink = theme.map_or(0x161616, |t| t.ink);
-    let paper = look == Look::Paper;
-    let text = if paper { rgb(0x1d1b18) } else { rgb(0xffffff) };
-    let sub = with_alpha(text, if paper { 0.6 } else { 0.68 });
-    // The album's dominant color, made to stand out on the look.
-    let accent = match theme {
-        Some(t) if paper => rgb(gfx::lerp_color(t.glows[0], 0x000000, 0.35)),
-        Some(t) => rgb(gfx::lerp_color(t.glows[0], 0xffffff, 0.4)),
-        None => text,
-    };
-    let glows = |b: &mut CardBrushes, strength: f32| {
-        let Some(theme) = theme else { return };
-        b.glows.prepare(c, &[theme]);
-        let Some(set) = b.glows.get(&theme) else { return };
-        for (brush, (x, y, rx, ry, alpha)) in set.iter().zip(card_glows(h)) {
-            unsafe {
-                brush.SetCenter(point(x, y));
-                brush.SetRadiusX(rx * CARD_W);
-                brush.SetRadiusY(ry * CARD_W);
-                brush.SetOpacity(alpha * strength);
-            }
-            c.fill_with(full, brush);
-        }
-    };
-    let vignette = |b: &CardBrushes, strength: f32| {
-        let Some(v) = &b.vignette else { return };
-        unsafe {
-            v.SetCenter(point(CARD_W * 0.5, h * 1.08));
-            v.SetRadiusX(CARD_W * 1.1);
-            v.SetRadiusY(h * 0.55);
-            v.SetOpacity(strength);
-        }
-        c.fill_with(full, v);
-    };
-    match look {
-        Look::Cover => {
-            c.fill(full, rgb(ink));
-            if let Some(field) = &b.field {
-                gfx::cover_brush(field, FIELD, FIELD, full);
-                c.fill_with(full, field);
-            }
-            glows(b, 0.4);
-            // Darker toward the bottom, where most of the text is.
-            if let Some(shade) = &b.shade {
-                unsafe { shade.SetEndPoint(point(0.0, h)) };
-                c.fill_with(full, shade);
-            }
-        }
-        Look::Ink => {
-            c.fill(full, rgb(ink));
-            glows(b, 1.0);
-            vignette(b, 0.4);
-        }
-        Look::Dark => {
-            c.fill(full, rgb(0x121212));
-            glows(b, 0.35);
-            if let Some(spot) = &b.spot {
-                unsafe {
-                    spot.SetCenter(point(CARD_W * 0.2, 0.0));
-                    spot.SetRadiusX(CARD_W * 0.9);
-                    spot.SetRadiusY(CARD_W * 0.6);
-                    spot.SetOpacity(0.07);
-                }
-                c.fill_with(full, spot);
-            }
-            vignette(b, 0.5);
-        }
-        Look::Paper => {
-            c.fill(full, rgb(0xf6f2eb));
-            glows(b, 0.28);
-        }
-    }
-
-    // A soft sheen from the top left, and a big quote mark behind the header.
-    if let Some(spot) = &b.spot {
-        unsafe {
-            spot.SetCenter(point(0.0, 0.0));
-            spot.SetRadiusX(CARD_W * 1.1);
-            spot.SetRadiusY(CARD_W * 0.8);
-            spot.SetOpacity(if paper { 0.35 } else { 0.06 });
-        }
-        c.fill_with(full, spot);
-    }
-    c.text(
-        "\u{201d}",
-        &f.quote,
-        rect(CARD_W - 140.0, PAD - 34.0, CARD_W - PAD + 6.0, PAD + 76.0),
-        with_alpha(accent, if theme.is_some() { 0.3 } else { 0.14 }),
-    );
-
-    // Header: the cover on a soft shadow, the title and the artist.
-    let art = rect(PAD, PAD, PAD + ART, PAD + ART);
-    for (grow, alpha) in [(10.0, 0.04), (5.0, 0.07), (2.0, 0.12)] {
-        let shadow = rect(art.left - grow, art.top - grow + 4.0, art.right + grow, art.bottom + grow + 4.0);
-        c.pill(shadow, ART_RADIUS + grow, rgba(0, if paper { alpha * 0.6 } else { alpha * 1.6 }));
-    }
-    match (&b.art, media) {
-        (Some(brush), Some(m)) => unsafe {
-            gfx::cover_brush(brush, m.art.width, m.art.height, art);
-            let rounded = D2D1_ROUNDED_RECT { rect: art, radiusX: ART_RADIUS, radiusY: ART_RADIUS };
-            c.target.FillRoundedRectangle(&rounded, brush);
-            // A thin light rim, as if the cover caught the light.
-            if let Some(edge) = &b.edge {
-                edge.SetColor(&rgba(0xffffff, if paper { 0.25 } else { 0.16 }));
-                let rim = D2D1_ROUNDED_RECT {
-                    rect: rect(art.left + 0.5, art.top + 0.5, art.right - 0.5, art.bottom - 0.5),
-                    radiusX: ART_RADIUS - 0.5,
-                    radiusY: ART_RADIUS - 0.5,
-                };
-                c.target.DrawRoundedRectangle(&rim, edge, 1.0, None);
-            }
-        },
-        _ => {
-            c.pill(art, ART_RADIUS, with_alpha(text, 0.12));
-            c.text("\u{e8d6}", &f.icons, art, sub);
-        }
-    }
-    let x = art.right + 16.0;
-    let right = CARD_W - PAD - 40.0;
-    c.text(&snap.title, &f.card_title, rect(x, PAD + 6.0, right, PAD + 30.0), text);
-    c.text(&snap.artist, &f.card_artist, rect(x, PAD + 30.0, right, PAD + 50.0), sub);
-
-    // The lines on a soft drop shadow, beside an accent bar fading down; a skip is three small dots.
-    if !card.hint {
-        let top = card.lines.first().map_or(0.0, |(_, y)| *y) + 4.0;
-        let key = hex(accent);
-        if b.bar.as_ref().is_none_or(|(k, _)| *k != key) {
-            let bar = c.linear(point(0.0, 0.0), point(0.0, 1.0), with_alpha(accent, 0.9), with_alpha(accent, 0.1));
-            b.bar = bar.map(|g| (key, g));
-        }
-        if let Some((_, bar)) = &b.bar {
-            unsafe {
-                bar.SetStartPoint(point(0.0, top));
-                bar.SetEndPoint(point(0.0, card.bottom));
-                let r = rect(PAD - 16.0, top, PAD - 13.0, card.bottom - 2.0);
-                c.target.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r, radiusX: 1.5, radiusY: 1.5 }, bar);
-            }
-        }
-    }
-    for (layout, y) in &card.lines {
-        if !card.hint && !paper {
-            c.layout(layout, point(PAD, y + 1.5), rgba(0, 0.3));
-        }
-        c.layout(layout, point(PAD, *y), if card.hint { with_alpha(text, 0.45) } else { text });
-    }
-    for y in &card.skips {
-        for i in 0..3 {
-            let dot = PAD + 2.0 + i as f32 * 10.0;
-            let r = rect(dot, y + SKIP / 2.0 - 2.5, dot + 5.0, y + SKIP / 2.0 + 2.5);
-            c.pill(r, 2.5, with_alpha(accent, 0.3 + 0.2 * i as f32));
-        }
-    }
-
-    // Footer: a hairline, a note in a tinted disc and the album (or the artist).
-    let y = h - PAD - FOOTER + 26.0;
-    c.fill(rect(PAD, y, CARD_W - PAD, y + 1.0), with_alpha(text, 0.16));
-    let label = if snap.album.is_empty() { &snap.artist } else { &snap.album };
-    c.pill(rect(PAD, y + 13.0, PAD + 22.0, y + 35.0), 11.0, with_alpha(accent, 0.18));
-    if let Some(edge) = &b.edge {
-        note(c, edge, PAD + 5.0, y + 18.0, accent);
-    }
-    c.text(label, &f.footer, rect(PAD + 30.0, y + 16.0, CARD_W - PAD, y + 32.0), sub);
-
-    // Film grain over everything, then a faint inner edge, like glass.
-    if let Some(grain) = &b.grain {
-        unsafe { grain.SetOpacity(if paper { 0.6 } else { 1.0 }) };
-        c.fill_with(full, grain);
-    }
-    if let Some(edge) = &b.edge {
-        let inset = rect(10.0, 10.0, CARD_W - 10.0, h - 10.0);
-        let rounded = D2D1_ROUNDED_RECT { rect: inset, radiusX: 18.0, radiusY: 18.0 };
-        unsafe {
-            edge.SetColor(&with_alpha(text, if paper { 0.1 } else { 0.12 }));
-            c.target.DrawRoundedRectangle(&rounded, edge, 1.0, None);
-        }
-    }
-}
-
-fn layout_card(rows: &[(u32, String)], picks: &[usize], lyric: &IDWriteTextFormat) -> Result<Card> {
-    let width = CARD_W - 2.0 * PAD;
-    let hint = picks.is_empty();
-    let texts: Vec<&str> =
-        if hint { vec![t("Pick lines on the left")] } else { picks.iter().map(|i| rows[*i].1.as_str()).collect() };
-    let mut y = PAD + ART + 34.0;
-    let (mut lines, mut skips) = (Vec::new(), Vec::new());
-    for (n, text) in texts.iter().enumerate() {
-        if n > 0 && picks[n] > picks[n - 1] + 1 {
-            skips.push(y - LINE_GAP / 2.0);
-            y += SKIP;
-        }
-        let layout = gfx::text_layout(text, lyric, width, 2000.0)?;
-        let mut m = DWRITE_TEXT_METRICS::default();
-        unsafe { layout.GetMetrics(&mut m)? };
-        lines.push((layout, y));
-        y += m.height + LINE_GAP;
-    }
-    Ok(Card { lines, skips, bottom: y - LINE_GAP, hint, height: y - LINE_GAP + FOOTER + PAD })
-}
-
-impl Share {
-    /// Takes the current track and its lines; `pick_now` picks the line playing.
-    fn take_snapshot(&mut self, hwnd: HWND, pick_now: bool) {
-        let state = self.app.state::<Player>().current();
-        let synced = self.app.state::<Lyrics>().current();
-        let mut snap = Snapshot { theme: gfx::blend().to, ..Snapshot::default() };
-        if let Some(s) = &state {
-            snap.title = s.track.title.clone();
-            snap.artist = s.track.artist.clone();
-            snap.album = s.track.album.clone();
-            snap.artwork = s.track.artwork.clone();
-            if let Some(synced) = synced.filter(|l| l.key == track_key(&s.track)) {
-                snap.rows = synced
-                    .lines
-                    .iter()
-                    .filter(|l| !l.text.trim().is_empty())
-                    .map(|l| (l.ms, l.text.trim().to_owned()))
-                    .collect();
-            }
-        }
-        self.picks.clear();
-        self.anchor = None;
-        self.scroll = 0.0;
-        if let Some(s) = state.as_ref().filter(|_| pick_now)
-            && let Some(now) = snap.rows.iter().rposition(|(ms, _)| f64::from(*ms) <= s.position_now() * 1000.0)
-        {
-            self.picks.push(now);
-            self.anchor = Some(now);
-            let list = LIST.bottom - LIST.top - 12.0;
-            self.scroll = (now as f32 * ROW - list / 2.0 + ROW / 2.0).clamp(0.0, max_scroll(snap.rows.len()));
-        }
-        let url = snap.artwork.clone();
-        let cached = self.media.lock().unwrap().as_ref().is_some_and(|m| Some(&m.url) == url.as_ref());
-        if !cached {
-            *self.media.lock().unwrap() = None;
-            if let Some(url) = url {
-                load_media(hwnd.0 as isize, url, self.media.clone());
-            }
-        }
-        self.snapshot = snap;
-        self.card = None;
-    }
-
-    /// The looks that can be drawn now: Cover needs the cover, Ink the album theme.
-    fn looks(&self) -> Vec<Look> {
-        let mut looks = Vec::new();
-        if self.media.lock().unwrap().as_ref().is_some_and(|m| Some(&m.url) == self.snapshot.artwork.as_ref()) {
-            looks.push(Look::Cover);
-        }
-        if self.snapshot.theme.is_some() {
-            looks.push(Look::Ink);
-        }
-        looks.extend([Look::Dark, Look::Paper]);
-        looks
-    }
-
-    fn card(&mut self) -> Option<&Card> {
-        if self.card.is_none() {
-            match layout_card(&self.snapshot.rows, &self.picks, &self.formats.lyric) {
-                Ok(card) => self.card = Some(card),
-                Err(e) => eprintln!("share lyrics: layout failed: {e}"),
-            }
-        }
-        self.card.as_ref()
-    }
-
-    fn hit(&self, x: f32, y: f32) -> Option<Target> {
-        if let Some(b) = BUTTONS.into_iter().find(|b| inside(button_rect(*b), x, y)) {
-            return Some(Target::Button(b));
-        }
-        if !inside(rect(LIST.left + 6.0, LIST.top + 6.0, LIST.right - 6.0, LIST.bottom - 6.0), x, y) {
-            return None;
-        }
-        let i = ((y - LIST.top - 6.0 + self.scroll) / ROW) as usize;
-        (i < self.snapshot.rows.len()).then_some(Target::Row(i))
-    }
-
-    fn set_hover(&mut self, hwnd: HWND, hover: Option<Target>) {
-        if hover.is_some() && !self.tracking {
-            self.tracking = gfx::track_mouse_leave(hwnd, false);
-        }
-        if self.hover != hover {
-            self.hover = hover;
-            gfx::invalidate(hwnd);
-        }
-    }
-
-    fn toggle_row(&mut self, hwnd: HWND, i: usize, range: bool) {
-        let wanted: Vec<usize> = match (range, self.anchor) {
-            (true, Some(a)) => (a.min(i)..=a.max(i)).collect(),
-            _ => vec![i],
-        };
-        if !range && self.picks.contains(&i) {
-            self.picks.retain(|p| *p != i);
-        } else {
-            for p in wanted {
-                if !self.picks.contains(&p) {
-                    if self.picks.len() == MAX_PICKS {
-                        self.set_status(hwnd, tf("Up to {} lines fit on a card", &[&MAX_PICKS.to_string()]));
-                        break;
-                    }
-                    self.picks.push(p);
-                }
-            }
-            self.picks.sort_unstable();
-        }
-        self.anchor = Some(i);
-        self.card = None;
-    }
-
-    fn set_status(&mut self, hwnd: HWND, status: String) {
-        self.status = Some(status);
-        unsafe { SetTimer(Some(hwnd), STATUS_TIMER, STATUS_MS, None) };
-    }
-
-    /// The card as a picture: its pixels (top-down, opaque BGRA), width and height.
-    fn render(&mut self) -> Result<(Vec<u8>, u32, u32)> {
-        let look = self.look;
-        let media = self.media.lock().unwrap().clone().filter(|m| Some(&m.url) == self.snapshot.artwork.as_ref());
-        self.card();
-        let card = self.card.as_ref().ok_or_else(|| Error::from_hresult(E_FAIL))?;
-        let w = (CARD_W * EXPORT_SCALE).round() as i32;
-        let h = ((card.height * EXPORT_SCALE).round() as i32).clamp(1, MAX_EXPORT_HEIGHT);
-        let mut picture = gfx::Offscreen::new(w, h)?;
-        let mut brushes = CardBrushes::default();
-        let (snap, formats) = (&self.snapshot, &self.formats);
-        picture.draw(EXPORT_SCALE, |c| draw_card(c, card, look, snap, media.as_deref(), formats, &mut brushes))?;
-        Ok((picture.pixels().to_vec(), w as u32, h as u32))
-    }
-
-    fn copy(&mut self, hwnd: HWND) -> std::result::Result<(), String> {
-        let (pixels, w, h) = self.render().map_err(|e| e.to_string())?;
-        let png = artwork::png(&pixels, w, h).map_err(|e| e.to_string())?;
-        // CF_DIB: a header and the rows bottom-up.
-        let header = BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w as i32,
-            biHeight: h as i32,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            biSizeImage: w * h * 4,
-            ..Default::default()
-        };
-        let mut dib = Vec::with_capacity(size_of::<BITMAPINFOHEADER>() + pixels.len());
-        dib.extend_from_slice(unsafe {
-            std::slice::from_raw_parts((&header as *const BITMAPINFOHEADER).cast::<u8>(), size_of::<BITMAPINFOHEADER>())
+        OpenClipboard(owner).map_err(|e| e.to_string())?;
+        let result = EmptyClipboard().map_err(|e| e.to_string()).and_then(|()| {
+            const CF_DIB: u32 = 8;
+            clipboard_set(CF_DIB, &dib)?;
+            // Optional: apps that read it get the exact picture.
+            let _ = clipboard_set(RegisterClipboardFormatW(w!("PNG")), png);
+            Ok(())
         });
-        for row in pixels.chunks_exact(w as usize * 4).rev() {
-            dib.extend_from_slice(row);
-        }
-        unsafe {
-            OpenClipboard(Some(hwnd)).map_err(|e| e.to_string())?;
-            let result = EmptyClipboard().map_err(|e| e.to_string()).and_then(|()| {
-                const CF_DIB: u32 = 8;
-                clipboard_set(CF_DIB, &dib)?;
-                // Optional: apps that read it get the exact picture.
-                let _ = clipboard_set(RegisterClipboardFormatW(w!("PNG")), &png);
-                Ok(())
-            });
-            let _ = CloseClipboard();
-            result
-        }
+        let _ = CloseClipboard();
+        result
     }
-
-    fn save(&mut self) -> std::result::Result<std::path::PathBuf, String> {
-        let (pixels, w, h) = self.render().map_err(|e| e.to_string())?;
-        let png = artwork::png(&pixels, w, h).map_err(|e| e.to_string())?;
-        let dir = crate::settings_window::downloads()?;
-        let base = file_name(&self.snapshot.artist, &self.snapshot.title);
-        let mut file = dir.join(format!("{base}.png"));
-        let mut n = 2;
-        while file.exists() {
-            file = dir.join(format!("{base} ({n}).png"));
-            n += 1;
-        }
-        std::fs::write(&file, png).map_err(|e| e.to_string())?;
-        Ok(file)
-    }
-
-    fn paint(&mut self, hwnd: HWND) {
-        let mut client = RECT::default();
-        unsafe {
-            let _ = GetClientRect(hwnd, &mut client);
-        }
-        let pal = gfx::palette();
-        let media = self.media.lock().unwrap().clone().filter(|m| Some(&m.url) == self.snapshot.artwork.as_ref());
-        let look = self.look;
-        let has_card = self.card().is_some();
-        let Share { surface, formats: f, snapshot: snap, picks, card, brushes, scroll, hover, pressed, status, .. } =
-            self;
-        let (hover, pressed, scroll) = (*hover, *pressed, *scroll);
-        let text = pal.text;
-        let sub = with_alpha(text, 0.62);
-        surface.paint(hwnd, client, |c| {
-            c.fill(rect(0.0, 0.0, WIDTH, HEIGHT), pal.background);
-
-            // Header.
-            c.text(t("Share lyrics"), &f.heading, rect(24.0, 14.0, 400.0, 40.0), text);
-            let hint = if snap.rows.is_empty() {
-                t("No synced lyrics for this track")
-            } else {
-                t("Pick any lines, skip the rest. Shift-click picks a range.")
-            };
-            c.text(hint, &f.small, rect(24.0, 40.0, 560.0, 58.0), sub);
-            if let Some(s) = status {
-                c.text(s, &f.status, rect(400.0, 26.0, button_rect(Button::Close).left - 12.0, 44.0), sub);
-            }
-
-            // The list.
-            c.pill(LIST, 12.0, with_alpha(text, 0.045));
-            let clip = rect(LIST.left + 6.0, LIST.top + 6.0, LIST.right - 6.0, LIST.bottom - 6.0);
-            unsafe { c.target.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
-            if snap.rows.is_empty() {
-                let format = &f.small;
-                c.text(
-                    t("Lines appear here when a source has synced lyrics."),
-                    format,
-                    rect(30.0, 90.0, 340.0, 110.0),
-                    sub,
-                );
-            }
-            let first = (scroll / ROW) as usize;
-            let visible = ((clip.bottom - clip.top) / ROW) as usize + 2;
-            for (i, row) in snap.rows.iter().enumerate().skip(first).take(visible) {
-                let top = clip.top + i as f32 * ROW - scroll;
-                let r = rect(clip.left, top + 1.0, clip.right, top + ROW - 1.0);
-                let picked = picks.contains(&i);
-                let over = hover == Some(Target::Row(i));
-                if picked {
-                    c.pill(r, 9.0, with_alpha(text, if over { 0.17 } else { 0.13 }));
-                } else if over {
-                    c.pill(r, 9.0, with_alpha(text, 0.06));
-                }
-                // A check disc when picked, a ring otherwise.
-                let mark = rect(r.left + 12.0, top + ROW / 2.0 - 9.0, r.left + 30.0, top + ROW / 2.0 + 9.0);
-                if picked {
-                    c.pill(mark, 9.0, text);
-                    c.text("\u{e73e}", &f.small_icons, mark, pal.background);
-                } else {
-                    c.pill(mark, 9.0, with_alpha(text, if over { 0.45 } else { 0.28 }));
-                    let inner = rect(mark.left + 1.5, mark.top + 1.5, mark.right - 1.5, mark.bottom - 1.5);
-                    c.pill(inner, 7.5, pal.background);
-                    c.pill(inner, 7.5, with_alpha(text, 0.045));
-                }
-                let color = if picked { text } else { with_alpha(text, 0.82) };
-                c.text(&row.1, &f.row, rect(r.left + 42.0, r.top, r.right - 10.0, r.bottom), color);
-            }
-            unsafe { c.target.PopAxisAlignedClip() };
-
-            // The card, scaled into the preview on a soft shadow.
-            if let Some(card) = card.as_ref().filter(|_| has_card) {
-                let (aw, ah) = (PREVIEW.right - PREVIEW.left, PREVIEW.bottom - PREVIEW.top);
-                let k = (aw / CARD_W).min(ah / card.height).min(1.0);
-                let (cw, ch) = (CARD_W * k, card.height * k);
-                let (x, y) = (PREVIEW.left + (aw - cw) / 2.0, PREVIEW.top + (ah - ch) / 2.0);
-                for (grow, alpha) in [(22.0, 0.04), (12.0, 0.07), (5.0, 0.1), (1.5, 0.14)] {
-                    let shadow = rect(x - grow, y - grow + 8.0, x + cw + grow, y + ch + grow + 8.0);
-                    c.pill(shadow, 4.0 + grow, rgba(0, alpha));
-                }
-                unsafe {
-                    c.target.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: x, M32: y });
-                    c.target
-                        .PushAxisAlignedClip(&rect(0.0, 0.0, CARD_W, card.height), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-                }
-                draw_card(c, card, look, snap, media.as_deref(), f, brushes);
-                unsafe {
-                    c.target.PopAxisAlignedClip();
-                    c.target.SetTransform(&Matrix3x2::identity());
-                }
-            }
-
-            // Buttons; Copy is the solid one, Copy and Save are dim with nothing picked.
-            let empty = picks.is_empty();
-            for b in BUTTONS {
-                let r = button_rect(b);
-                let state = if pressed == Some(Target::Button(b)) {
-                    2
-                } else if hover == Some(Target::Button(b)) {
-                    1
-                } else {
-                    0
-                };
-                let dim = empty && matches!(b, Button::Copy | Button::Save | Button::Clear);
-                let label = match b {
-                    Button::Close => {
-                        if state > 0 {
-                            c.pill(r, 10.0, with_alpha(text, 0.1));
-                        }
-                        c.text("\u{e8bb}", &f.small_icons, r, text);
-                        continue;
-                    }
-                    Button::Look => format!("{}  \u{25be}", tf("Look: {}", &[look.name()])),
-                    Button::Clear => t("Clear").into(),
-                    Button::Save => t("Save PNG").into(),
-                    Button::Copy => t("Copy image").into(),
-                };
-                let radius = (r.bottom - r.top) / 2.0;
-                if b == Button::Copy {
-                    let alpha = if dim { 0.35 } else { [0.92, 1.0, 0.78][state] };
-                    c.pill(r, radius, with_alpha(text, alpha));
-                    c.text(&label, &f.button, r, pal.background);
-                } else {
-                    let alpha = if dim { 0.05 } else { [0.08, 0.13, 0.06][state] };
-                    c.pill(r, radius, with_alpha(text, alpha));
-                    c.text(&label, &f.button, r, with_alpha(text, if dim { 0.4 } else { 1.0 }));
-                }
-            }
-        });
-    }
-}
-
-fn max_scroll(rows: usize) -> f32 {
-    (rows as f32 * ROW - (LIST.bottom - LIST.top - 12.0)).max(0.0)
-}
-
-/// `artist - title`, safe as a file name.
-fn file_name(artist: &str, title: &str) -> String {
-    let raw = if artist.is_empty() { title.to_owned() } else { format!("{artist} - {title}") };
-    let clean: String =
-        raw.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).take(80).collect();
-    let clean = clean.trim().trim_end_matches('.');
-    if clean.is_empty() { "lyrics".into() } else { format!("{clean} (lyrics)") }
 }
 
 /// Puts `bytes` on the open clipboard as `format`.
-unsafe fn clipboard_set(format: u32, bytes: &[u8]) -> std::result::Result<(), String> {
+unsafe fn clipboard_set(format: u32, bytes: &[u8]) -> Result<(), String> {
     unsafe {
         let memory: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).map_err(|e| e.to_string())?;
         let target = GlobalLock(memory);
@@ -1075,203 +402,96 @@ unsafe fn clipboard_set(format: u32, bytes: &[u8]) -> std::result::Result<(), St
     }
 }
 
-fn key_down(key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> bool {
-    unsafe { GetKeyState(i32::from(key.0)) < 0 }
-}
-
-/// Runs a button. Returns `true` when `Close` asks the caller to destroy the window after dropping the borrow.
-fn press(s: &mut Share, hwnd: HWND, b: Button) -> bool {
-    match b {
-        Button::Close => return true,
-        Button::Look => {
-            let looks = s.looks();
-            let i = looks.iter().position(|l| *l == s.look).map_or(0, |i| (i + 1) % looks.len());
-            s.look = looks[i];
-            s.look_chosen = true;
-        }
-        Button::Clear => {
-            s.picks.clear();
-            s.anchor = None;
-            s.card = None;
-        }
-        _ if s.picks.is_empty() => {}
-        Button::Copy => {
-            let status = match s.copy(hwnd) {
-                Ok(()) => t("Copied. Paste it anywhere").to_owned(),
-                Err(e) => tf("Not copied: {}", &[&e.to_string()]),
-            };
-            s.set_status(hwnd, status);
-        }
-        Button::Save => {
-            let status = match s.save() {
-                Ok(file) => {
-                    let _ = s.app.opener().reveal_item_in_dir(&file);
-                    t("Saved to Downloads").to_owned()
-                }
-                Err(e) => tf("Not saved: {}", &[&e.to_string()]),
-            };
-            s.set_status(hwnd, status);
+/// `encodeURIComponent`'s text back (invalid escapes are kept as they are).
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(a), Some(b)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+        {
+            out.push((a * 16 + b) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
         }
     }
-    gfx::invalidate(hwnd);
-    false
+    String::from_utf8_lossy(&out).into_owned()
 }
 
-unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    unsafe {
-        if msg == WM_NCCREATE {
-            let create = &*(lparam.0 as *const CREATESTRUCTW);
-            let slot = &mut *create.lpCreateParams.cast::<Option<Box<Cell>>>();
-            if let Some(boxed) = slot.take() {
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(boxed) as isize);
-            }
-        }
-        match msg {
-            WM_NCHITTEST => {
-                let (x, y) = gfx::screen_dip(hwnd, lparam);
-                // The header drags the window.
-                let drag = y < HEADER - 8.0 && !inside(button_rect(Button::Close), x, y);
-                return LRESULT(if drag { HTCAPTION } else { HTCLIENT } as isize);
-            }
-            WM_SETCURSOR => {
-                if with_share(hwnd, |s| s.hover.is_some()) == Some(true) {
-                    SetCursor(LoadCursorW(None, IDC_HAND).ok());
-                    return LRESULT(1);
-                }
-            }
-            WM_NCMOUSEMOVE => {
-                with_share(hwnd, |s| s.set_hover(hwnd, None));
-            }
-            WM_MOUSEMOVE => {
-                let (x, y) = gfx::client_dip(hwnd, lparam);
-                with_share(hwnd, |s| {
-                    let hover = s.hit(x, y);
-                    s.set_hover(hwnd, hover);
-                });
-            }
-            WM_MOUSELEAVE => {
-                with_share(hwnd, |s| {
-                    s.tracking = false;
-                    if s.hover.take().is_some() | s.pressed.take().is_some() {
-                        gfx::invalidate(hwnd);
-                    }
-                });
-            }
-            WM_MOUSEWHEEL => {
-                let delta = f32::from((wparam.0 >> 16) as u16 as i16) / 120.0;
-                with_share(hwnd, |s| {
-                    let scroll = (s.scroll - delta * ROW * 2.0).clamp(0.0, max_scroll(s.snapshot.rows.len()));
-                    if scroll != s.scroll {
-                        s.scroll = scroll;
-                        gfx::invalidate(hwnd);
-                    }
-                });
-                return LRESULT(0);
-            }
-            WM_LBUTTONDOWN => {
-                let (x, y) = gfx::client_dip(hwnd, lparam);
-                with_share(hwnd, |s| {
-                    s.pressed = s.hit(x, y);
-                    gfx::invalidate(hwnd);
-                });
-                return LRESULT(0);
-            }
-            WM_LBUTTONUP => {
-                let (x, y) = gfx::client_dip(hwnd, lparam);
-                let shift = key_down(VK_SHIFT);
-                let close = with_share(hwnd, |s| {
-                    let clicked = s.hit(x, y).filter(|t| s.pressed == Some(*t));
-                    s.pressed = None;
-                    gfx::invalidate(hwnd);
-                    match clicked {
-                        Some(Target::Row(i)) => {
-                            s.toggle_row(hwnd, i, shift);
-                            false
-                        }
-                        Some(Target::Button(b)) => press(s, hwnd, b),
-                        None => false,
-                    }
-                });
-                if close == Some(true) {
-                    let _ = DestroyWindow(hwnd);
-                }
-                return LRESULT(0);
-            }
-            WM_KEYDOWN => {
-                let ctrl = key_down(VK_CONTROL);
-                let key = wparam.0 as u16;
-                let close = with_share(hwnd, |s| match key {
-                    k if k == VK_ESCAPE.0 => press(s, hwnd, Button::Close),
-                    0x43 if ctrl => press(s, hwnd, Button::Copy),
-                    0x53 if ctrl => press(s, hwnd, Button::Save),
-                    _ => false,
-                });
-                if close == Some(true) {
-                    let _ = DestroyWindow(hwnd);
-                }
-                return LRESULT(0);
-            }
-            WM_PAINT => {
-                with_share(hwnd, |s| s.paint(hwnd));
-                return LRESULT(0);
-            }
-            WM_UPDATE => {
-                with_share(hwnd, |s| {
-                    // New lines while nothing is picked: show the new ones.
-                    let rows_changed = s.picks.is_empty() && {
-                        let state = s.app.state::<Player>().current();
-                        let synced = s.app.state::<Lyrics>().current();
-                        let count = state
-                            .zip(synced)
-                            .filter(|(st, l)| l.key == track_key(&st.track))
-                            .map_or(0, |(_, l)| l.lines.iter().filter(|l| !l.text.trim().is_empty()).count());
-                        count != s.snapshot.rows.len()
-                            || s.app.state::<Player>().current().is_some_and(|st| st.track.title != s.snapshot.title)
-                    };
-                    if rows_changed {
-                        s.take_snapshot(hwnd, false);
-                    }
-                    if !s.look_chosen || !s.looks().contains(&s.look) {
-                        s.look = s.looks()[0];
-                    }
-                    gfx::invalidate(hwnd);
-                });
-            }
-            WM_TIMER if wparam.0 == STATUS_TIMER => {
-                let _ = KillTimer(Some(hwnd), STATUS_TIMER);
-                with_share(hwnd, |s| {
-                    s.status = None;
-                    gfx::invalidate(hwnd);
-                });
-                return LRESULT(0);
-            }
-            WM_DPICHANGED => {
-                let r = &*(lparam.0 as *const RECT);
-                let _ = SetWindowPos(
-                    hwnd,
-                    None,
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_NOZORDER | SWP_NOACTIVATE,
-                );
-                return LRESULT(0);
-            }
-            WM_DESTROY => {
-                let _ = KillTimer(Some(hwnd), STATUS_TIMER);
-                WINDOW.store(0, Ordering::Relaxed);
-            }
-            WM_NCDESTROY => {
-                let ptr = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut Cell;
-                if !ptr.is_null() {
-                    drop(Box::from_raw(ptr));
-                }
-            }
-            _ => {}
-        }
-        DefWindowProcW(hwnd, msg, wparam, lparam)
+/// A file name (no extension) safe on Windows: no reserved characters, at most 100 characters.
+fn file_name(raw: &str) -> String {
+    let clean: String =
+        raw.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c }).take(100).collect();
+    let clean = clean.trim().trim_end_matches('.').trim();
+    if clean.is_empty() || crate::player::windows_reserved(clean) { "feathertune".into() } else { clean.to_owned() }
+}
+
+/// The MP4 of a video the window encoded: a little-endian u32 length, that many bytes of JSON
+/// (`width`, `height`, `fps`, `avcc` in base64, `samples` as `[size, key]`), then the samples back to back.
+fn mp4_of(body: &[u8]) -> Result<Vec<u8>, String> {
+    let len = u32::from_le_bytes(body.get(..4).ok_or("short")?.try_into().map_err(|_| "short")?) as usize;
+    let meta: Value = serde_json::from_slice(body.get(4..4 + len).ok_or("short")?).map_err(|e| e.to_string())?;
+    let data = &body[4 + len..];
+    let number = |key: &str| meta[key].as_u64().ok_or_else(|| format!("no {key}"));
+    let avcc = base64::engine::general_purpose::STANDARD
+        .decode(meta["avcc"].as_str().unwrap_or_default())
+        .map_err(|e| e.to_string())?;
+    let samples: Vec<mp4::Sample> = meta["samples"]
+        .as_array()
+        .ok_or("no samples")?
+        .iter()
+        .map(|s| {
+            Ok(mp4::Sample { size: s[0].as_u64().ok_or("bad sample")? as u32, key: s[1].as_bool().unwrap_or(false) })
+        })
+        .collect::<Result<_, &str>>()?;
+    let size = |n: u64| u16::try_from(n).ok().filter(|n| (2..=8192).contains(n)).ok_or("bad size");
+    mp4::write(&mp4::Video {
+        width: size(number("width")?)?,
+        height: size(number("height")?)?,
+        fps: number("fps")?.clamp(1, 120) as u32,
+        avcc: &avcc,
+        samples: &samples,
+        data,
+    })
+}
+
+/// Saves a file the window made to Downloads: `x-kind` is `png`, `gif` or `mp4` (see `mp4_of`), `x-name`
+/// the name it suggests (URI-encoded). Gives the path.
+#[tauri::command]
+pub async fn share_save(webview: Webview, request: Request<'_>) -> Result<String, String> {
+    guard(&webview)?;
+    let body = raw_body(&request)?;
+    let kind = header(&request, "x-kind");
+    let bytes = match kind {
+        "png" if png_size(body).is_some() => body.to_vec(),
+        "gif" if body.starts_with(b"GIF89a") => body.to_vec(),
+        "mp4" => mp4_of(body)?,
+        _ => return Err("unknown file".into()),
+    };
+    let base = file_name(&percent_decode(header(&request, "x-name")));
+    let dir = crate::settings_window::downloads()?;
+    let mut file = dir.join(format!("{base}.{kind}"));
+    let mut n = 2;
+    while file.exists() {
+        file = dir.join(format!("{base} ({n}).{kind}"));
+        n += 1;
     }
+    std::fs::write(&file, bytes).map_err(|e| e.to_string())?;
+    SAVED.lock().unwrap().push(file.clone());
+    Ok(file.to_string_lossy().into_owned())
+}
+
+/// Shows a file saved by `share_save` in its folder.
+#[tauri::command]
+pub fn share_reveal(webview: Webview, app: AppHandle, path: String) -> Result<(), String> {
+    guard(&webview)?;
+    let file = SAVED.lock().unwrap().iter().find(|p| p.to_string_lossy() == path).cloned().ok_or("not allowed")?;
+    app.opener().reveal_item_in_dir(&file).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -1280,7 +500,47 @@ mod tests {
 
     #[test]
     fn file_names_are_safe() {
-        assert_eq!(file_name("A/B", "C: D?"), "A_B - C_ D_ (lyrics)");
-        assert_eq!(file_name("", "..."), "lyrics");
+        assert_eq!(file_name("A/B - C: D?"), "A_B - C_ D_");
+        assert_eq!(file_name(" ... "), "feathertune");
+        assert_eq!(file_name("CON"), "feathertune");
+        assert_eq!(file_name(&"x".repeat(300)).chars().count(), 100);
+    }
+
+    #[test]
+    fn names_come_back_from_uri_encoding() {
+        assert_eq!(percent_decode("Jo%C3%A3o%20-%20Can%C3%A7%C3%A3o"), "João - Canção");
+        assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(percent_decode("%zz"), "%zz");
+    }
+
+    #[test]
+    fn served_files_include_the_bundled_fonts() {
+        assert!(file("/").is_some() && file("/render.js").is_some());
+        assert_eq!(file("/fonts/ft-serif-italic.woff2").map(|f| f.0), Some("font/woff2"));
+        assert!(file("/fonts/ft-poster.woff2").is_some());
+        assert!(file("/fonts/nope.woff2").is_none() && file("/../Cargo.toml").is_none());
+    }
+
+    #[test]
+    fn a_packed_video_becomes_an_mp4() {
+        let meta = br#"{"width":1080,"height":1920,"fps":30,"avcc":"AWQAKv/hAAA=","samples":[[3,true],[2,false]]}"#;
+        let mut body = (meta.len() as u32).to_le_bytes().to_vec();
+        body.extend_from_slice(meta);
+        body.extend_from_slice(&[1, 2, 3, 4, 5]);
+        let file = mp4_of(&body).unwrap();
+        assert_eq!(&file[4..8], b"ftyp");
+        assert!(file.ends_with(&[1, 2, 3, 4, 5]));
+        body.push(6);
+        assert!(mp4_of(&body).is_err());
+        assert!(mp4_of(&[1, 0]).is_err());
+    }
+
+    #[test]
+    fn pictures_are_recognized() {
+        let png = artwork::png(&[0u8, 0, 0, 255].repeat(4), 2, 2).unwrap();
+        assert_eq!(png_size(&png), Some((2, 2)));
+        assert_eq!(image_mime(&png), Some("image/png"));
+        assert_eq!(image_mime(&[0xff, 0xd8, 0xff]), Some("image/jpeg"));
+        assert_eq!(png_size(b"GIF89a"), None);
     }
 }

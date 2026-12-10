@@ -64,7 +64,7 @@ A lightweight Windows desktop shell for a web music player, written in Rust with
 - Immersive lyrics and themes: a distraction-free cover-and-lyrics view (in the window or full screen, `I` / `F` / `Esc`) with six visual themes (`feathertune`, `Bloom`, `Velvet`, `Spark`, `Turntable` with a spinning record, `Sleeve` full-bleed cover); the bar hides while the mouse rests; steps aside at once for ads.
 - Lyrics translation: a line-by-line translation under each lyric line (into Windows' language by default), the source's own when it has one, else a machine translation made for lyrics; also on the floating lyrics and the mini player.
 - Floating lyrics: the current line over the desktop, click-through, word by word when the lyrics have word times.
-- Share lyrics as a picture card, from a title bar button: pick any lines (skip the ones you don't want), choose a look, copy or save it.
+- Share the song, its lyrics or a sung part, from a title bar button or the tray: a picture of the cover on its own gradient, any lines (skip the ones you don't want), or an MP4/GIF video of a run of lines animated word by word on time (no sound: add the music where you post it). Twelve templates, story and post formats, fonts, colors, a translation into any language, effects and saved styles; copy or save it.
 - Stage (experimental): the synced lyrics as a full-screen show, from a title bar button or the tray once it is on (after a restart): an opening, close-ups, editorial type, the chorus, instrumental breaks and credits, each word born as it is sung, pieces from lyric edits and duets with a side per singer, cut on the beat when the track was analyzed and colored by the cover; it steps aside at once for ads. Esc leaves.
 - The mini player can show the lyrics too: the current line, word by word, and the next one.
 
@@ -145,7 +145,7 @@ ambient_mode = true           # blurred, glowing cover behind the site
 taskbar_controls = true       # buttons on the taskbar thumbnail, progress on the taskbar button
 themed_tray_menu = true       # tray menu in the app's look; false: the Windows menu
 desktop_lyrics = true         # floating lyrics over the desktop (open it from the tray)
-share_lyrics = true           # lyrics picture cards (open it from the tray)
+share_lyrics = true           # share the song, lyrics or a video of them (open it from the tray)
 stage = false                 # experimental; a full-screen show over the lyrics (title bar or tray after a restart; Esc leaves)
 listening_stats = true        # history in stats/plays.jsonl in the profile, shown on the Stats page of the settings
 navigation = true             # back and forward buttons on the title bar

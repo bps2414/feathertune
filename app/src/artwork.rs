@@ -533,9 +533,305 @@ pub fn png(pixels: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
     }
 }
 
+/// `url` asking its host for a `side` × `side` picture, when the host scales pictures by a suffix
+/// (`…=w544-h544-l90-rj`, `…=s120`); anything else as it is.
+pub fn sized(url: &str, side: u32) -> String {
+    let Some(at) = url.rfind('=').filter(|at| *at > url.rfind('/').unwrap_or(0)) else { return url.to_owned() };
+    let suffix = &url[at + 1..];
+    let scaled = suffix.starts_with(['w', 's']) && suffix[1..].starts_with(|c: char| c.is_ascii_digit());
+    if scaled { format!("{}=w{side}-h{side}-l90-rj", &url[..at]) } else { url.to_owned() }
+}
+
+/// The cover of `url` as its file, asked at `side` px where the host can scale it (`sized`); the same
+/// checks as `load` (an artwork host, no redirects, at most 4 MB). Worker thread.
+pub fn fetch(url: &str, side: u32) -> std::result::Result<Vec<u8>, String> {
+    let url = crate::player::artwork(url).ok_or("not an artwork URL")?;
+    let mut response = agent().get(&sized(&url, side)).call().map_err(|e| e.to_string())?;
+    if response.status() != 200 {
+        return Err(format!("HTTP {}", response.status()));
+    }
+    response.body_mut().with_config().limit(MAX_ART_BYTES).read_to_vec().map_err(|e| e.to_string())
+}
+
+/// A cover's look as a background in the fewest colors (share lyrics): one color; a linear gradient (a
+/// CSS angle and three stops); a radial one (center outwards); or, when neither explains it, a mesh of
+/// its four corners and its center. Colors as `#rrggbb`.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Backdrop {
+    Flat { color: String },
+    Linear { angle: f32, stops: [String; 3] },
+    Radial { stops: [String; 3] },
+    Mesh { corners: [String; 4], center: String },
+}
+
+/// Cells per side of the grid a backdrop is fitted on.
+const FIT_GRID: usize = 12;
+/// Below this spread (Oklab distance, root mean square) a cover is one color.
+const FLAT_SPREAD: f32 = 0.025;
+/// The share of the color variance a gradient must explain to be chosen.
+const GRADIENT_FIT: f32 = 0.78;
+
+type Lab = [f32; 3];
+
+fn to_linear(c: f32) -> f32 {
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+fn from_linear(c: f32) -> f32 {
+    let c = c.clamp(0.0, 1.0);
+    if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+}
+
+/// sRGB (0–1) to Oklab.
+fn oklab([r, g, b]: [f32; 3]) -> Lab {
+    let (r, g, b) = (to_linear(r), to_linear(g), to_linear(b));
+    let l = (0.412_221_47 * r + 0.536_332_55 * g + 0.051_445_99 * b).cbrt();
+    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+    [
+        0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+        1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+        0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+    ]
+}
+
+fn lab_hex([l, a, b]: Lab) -> String {
+    let l_ = (l + 0.396_337_78 * a + 0.215_803_76 * b).powi(3);
+    let m_ = (l - 0.105_561_346 * a - 0.063_854_17 * b).powi(3);
+    let s_ = (l - 0.089_484_18 * a - 1.291_485_5 * b).powi(3);
+    let r = 4.076_741_7 * l_ - 3.307_711_6 * m_ + 0.230_969_94 * s_;
+    let g = -1.268_438 * l_ + 2.609_757_4 * m_ - 0.341_319_38 * s_;
+    let bl = -0.004_196_086_3 * l_ - 0.703_418_6 * m_ + 1.707_614_7 * s_;
+    let byte = |c: f32| (from_linear(c) * 255.0).round() as u32;
+    format!("#{:06x}", byte(r) << 16 | byte(g) << 8 | byte(bl))
+}
+
+/// The cover's center square averaged into `FIT_GRID` × `FIT_GRID` cells, in Oklab, row by row.
+fn fit_grid(art: &Art) -> Vec<Lab> {
+    let side = art.width.min(art.height) as usize;
+    let (x0, y0) = ((art.width as usize - side) / 2, (art.height as usize - side) / 2);
+    let mut out = Vec::with_capacity(FIT_GRID * FIT_GRID);
+    for gy in 0..FIT_GRID {
+        for gx in 0..FIT_GRID {
+            let (xa, xb) = (gx * side / FIT_GRID, ((gx + 1) * side / FIT_GRID).max(gx * side / FIT_GRID + 1));
+            let (ya, yb) = (gy * side / FIT_GRID, ((gy + 1) * side / FIT_GRID).max(gy * side / FIT_GRID + 1));
+            let mut sum = [0f32; 3];
+            let mut n = 0f32;
+            for y in ya..yb.min(side) {
+                for x in xa..xb.min(side) {
+                    let at = ((y0 + y) * art.width as usize + x0 + x) * 4;
+                    let px = &art.pixels[at..at + 4];
+                    let alpha = f32::from(px[3]).max(1.0);
+                    let c = [f32::from(px[2]) / alpha, f32::from(px[1]) / alpha, f32::from(px[0]) / alpha];
+                    // Averaged in linear light, like a blur would.
+                    for (s, v) in sum.iter_mut().zip(c) {
+                        *s += to_linear(v.min(1.0));
+                    }
+                    n += 1.0;
+                }
+            }
+            let avg = sum.map(|s| from_linear(s / n.max(1.0)));
+            out.push(oklab(avg));
+        }
+    }
+    out
+}
+
+fn distance2(a: Lab, b: Lab) -> f32 {
+    a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum()
+}
+
+/// The three colors at 0, ½ and 1 (with straight lines between them) that best draw `colors` along
+/// `positions` (0–1), and the squared error left; `None` when the positions are all the same.
+fn fit_profile(positions: &[f32], colors: &[Lab]) -> Option<([Lab; 3], f32)> {
+    let hats = |s: f32| [(1.0 - 2.0 * s).max(0.0), 1.0 - (2.0 * s - 1.0).abs(), (2.0 * s - 1.0).max(0.0)];
+    let mut a = [[0f32; 3]; 3];
+    let mut rhs = [[0f32; 3]; 3];
+    for (s, c) in positions.iter().zip(colors) {
+        let h = hats(*s);
+        for i in 0..3 {
+            for j in 0..3 {
+                a[i][j] += h[i] * h[j];
+            }
+            for (k, v) in c.iter().enumerate() {
+                rhs[i][k] += h[i] * v;
+            }
+        }
+    }
+    let det = |m: [[f32; 3]; 3]| {
+        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+    };
+    let d = det(a);
+    if d.abs() < 1e-6 {
+        return None;
+    }
+    // Cramer's rule, per channel.
+    let mut stops = [[0f32; 3]; 3];
+    for k in 0..3 {
+        for i in 0..3 {
+            let mut m = a;
+            for (row, r) in m.iter_mut().zip(&rhs) {
+                row[i] = r[k];
+            }
+            stops[i][k] = det(m) / d;
+        }
+    }
+    let error = positions
+        .iter()
+        .zip(colors)
+        .map(|(s, c)| {
+            let h = hats(*s);
+            let drawn: Lab = std::array::from_fn(|k| (0..3).map(|i| h[i] * stops[i][k]).sum());
+            distance2(drawn, *c)
+        })
+        .sum();
+    Some((stops, error))
+}
+
+/// Positions stretched to 0–1.
+fn normalized(mut values: Vec<f32>) -> Vec<f32> {
+    let (lo, hi) = values.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+    let span = (hi - lo).max(1e-6);
+    for v in &mut values {
+        *v = (*v - lo) / span;
+    }
+    values
+}
+
+pub fn backdrop(art: &Art) -> Backdrop {
+    backdrop_of(&fit_grid(art))
+}
+
+fn backdrop_of(grid: &[Lab]) -> Backdrop {
+    let n = grid.len() as f32;
+    let mean: Lab = std::array::from_fn(|k| grid.iter().map(|c| c[k]).sum::<f32>() / n);
+    let variance: f32 = grid.iter().map(|c| distance2(*c, mean)).sum();
+    if (variance / n).sqrt() < FLAT_SPREAD {
+        return Backdrop::Flat { color: lab_hex(mean) };
+    }
+    let centers: Vec<(f32, f32)> = (0..grid.len())
+        .map(|i| {
+            (
+                ((i % FIT_GRID) as f32 + 0.5) / FIT_GRID as f32 - 0.5,
+                ((i / FIT_GRID) as f32 + 0.5) / FIT_GRID as f32 - 0.5,
+            )
+        })
+        .collect();
+    let mut best: Option<(f32, [Lab; 3], f32)> = None;
+    for step in 0..24 {
+        let a = step as f32 * std::f32::consts::PI / 24.0;
+        let (dx, dy) = (a.cos(), a.sin());
+        let along = normalized(centers.iter().map(|(x, y)| x * dx + y * dy).collect());
+        if let Some((stops, error)) = fit_profile(&along, grid)
+            && best.as_ref().is_none_or(|b| error < b.2)
+        {
+            // The CSS angle of the direction (x right, y down): 0deg points up, 90deg right.
+            let angle = dx.atan2(-dy).to_degrees().rem_euclid(360.0);
+            best = Some((angle, stops, error));
+        }
+    }
+    let radial = fit_profile(&normalized(centers.iter().map(|(x, y)| x.hypot(*y)).collect()), grid);
+    let explained = |error: f32| 1.0 - error / variance;
+    let linear_fit = best.as_ref().map_or(0.0, |b| explained(b.2));
+    let radial_fit = radial.as_ref().map_or(0.0, |r| explained(r.1));
+    if linear_fit >= GRADIENT_FIT
+        && linear_fit + 0.02 >= radial_fit
+        && let Some((angle, stops, _)) = best
+    {
+        return Backdrop::Linear { angle: angle.round(), stops: stops.map(lab_hex) };
+    }
+    if radial_fit >= GRADIENT_FIT
+        && let Some((stops, _)) = radial
+    {
+        return Backdrop::Radial { stops: stops.map(lab_hex) };
+    }
+    // The average of a block of cells around each corner and the center.
+    let block = FIT_GRID / 3;
+    let average = |x0: usize, y0: usize| -> String {
+        let cells: Vec<Lab> = (y0..y0 + block)
+            .flat_map(|y| (x0..x0 + block).map(move |x| (x, y)))
+            .map(|(x, y)| grid[y * FIT_GRID + x])
+            .collect();
+        lab_hex(std::array::from_fn(|k| cells.iter().map(|c| c[k]).sum::<f32>() / cells.len() as f32))
+    };
+    let far = FIT_GRID - block;
+    Backdrop::Mesh {
+        corners: [average(0, 0), average(far, 0), average(far, far), average(0, far)],
+        center: average(block, block),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn art(side: u32, color: impl Fn(f32, f32) -> [u8; 3]) -> Art {
+        let mut pixels = Vec::with_capacity((side * side * 4) as usize);
+        for y in 0..side {
+            for x in 0..side {
+                let [r, g, b] = color((x as f32 + 0.5) / side as f32, (y as f32 + 0.5) / side as f32);
+                pixels.extend([b, g, r, 255]);
+            }
+        }
+        Art { url: String::new(), width: side, height: side, pixels }
+    }
+
+    fn mix(a: u8, b: u8, t: f32) -> u8 {
+        (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8
+    }
+
+    #[test]
+    fn a_backdrop_follows_the_cover() {
+        match backdrop(&art(48, |_, _| [30, 60, 90])) {
+            Backdrop::Flat { color } => assert!(["#1e3c5a", "#1e3c59", "#1d3c5a"].contains(&color.as_str()), "{color}"),
+            other => panic!("{other:?}"),
+        }
+        // Left to right, red to blue: 90deg, red first.
+        match backdrop(&art(48, |x, _| [mix(220, 20, x), 30, mix(20, 220, x)])) {
+            Backdrop::Linear { angle, stops } => {
+                assert!(angle == 90.0 || angle == 270.0, "{angle}");
+                let red_first = stops[0].as_str() > stops[2].as_str();
+                assert_eq!(red_first, angle == 90.0, "{stops:?}");
+            }
+            other => panic!("{other:?}"),
+        }
+        // Top left to bottom right.
+        match backdrop(&art(48, |x, y| [40, mix(20, 200, (x + y) / 2.0), 120])) {
+            Backdrop::Linear { angle, .. } => assert!(angle == 135.0 || angle == 315.0, "{angle}"),
+            other => panic!("{other:?}"),
+        }
+        // A light center fading to dark sides.
+        let glow = |x: f32, y: f32| {
+            let r = ((x - 0.5).hypot(y - 0.5) / std::f32::consts::FRAC_1_SQRT_2).min(1.0);
+            [mix(240, 20, r), mix(200, 10, r), mix(120, 40, r)]
+        };
+        assert!(matches!(backdrop(&art(48, glow)), Backdrop::Radial { .. }));
+        // Four flat quarters of unrelated colors: no gradient explains it.
+        let quarters = |x: f32, y: f32| match (x < 0.5, y < 0.5) {
+            (true, true) => [230, 30, 30],
+            (false, true) => [30, 200, 40],
+            (true, false) => [20, 40, 220],
+            (false, false) => [240, 220, 30],
+        };
+        match backdrop(&art(48, quarters)) {
+            Backdrop::Mesh { corners, .. } => assert!(corners[0].starts_with("#e"), "{corners:?}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn scalable_cover_urls_ask_for_the_size() {
+        assert_eq!(
+            sized("https://lh3.googleusercontent.com/abc=w544-h544-l90-rj", 1200),
+            "https://lh3.googleusercontent.com/abc=w1200-h1200-l90-rj"
+        );
+        assert_eq!(sized("https://yt3.ggpht.com/x=s120", 800), "https://yt3.ggpht.com/x=w800-h800-l90-rj");
+        let thumb = "https://i.ytimg.com/vi/abc/hqdefault.jpg";
+        assert_eq!(sized(thumb, 1200), thumb);
+        assert_eq!(sized("https://i.ytimg.com/vi/a=b/x.jpg", 1200), "https://i.ytimg.com/vi/a=b/x.jpg");
+    }
 
     #[test]
     fn a_dither_uses_only_its_colors_and_keeps_the_light() {

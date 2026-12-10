@@ -64,7 +64,7 @@ Uma casca desktop leve para Windows de um player de música na web, escrita em R
 - Letras imersivas e temas: um visual limpo só com capa e letras (na janela ou em tela cheia, `I` / `F` / `Esc`) com seis temas visuais (`feathertune`, `Bloom`, `Velvet`, `Spark`, `Vinil` com um disco girando e `Capa` de ponta a ponta); a barra some com o mouse parado; sai da frente na hora durante anúncios.
 - Tradução da letra: uma tradução linha a linha embaixo de cada linha (no idioma do Windows por padrão), a da própria fonte quando ela tem, senão uma tradução automática feita para letras; também na letra flutuante e no mini player.
 - Letra flutuante: a linha atual sobre a área de trabalho, deixando o clique passar, palavra por palavra quando a letra tem tempo por palavra.
-- Compartilhar letra como cartão, por um botão na barra de título: escolha quaisquer linhas (pule as que não quiser), escolha um visual, copie ou salve.
+- Compartilhar a música, a letra ou um trecho cantado, por um botão na barra de título ou pela bandeja: uma imagem da capa sobre o próprio degradê, quaisquer linhas (pule as que não quiser), ou um vídeo MP4/GIF de um trecho animado palavra por palavra no tempo certo (sem som: coloque a música onde for postar). Doze templates, formatos de story e post, fontes, cores, tradução para qualquer idioma, efeitos e estilos salvos; copie ou salve.
 - Palco (experimental): a letra sincronizada como um show em tela cheia, por um botão na barra de título ou pela bandeja depois de ligado (e reiniciado o app): abertura, closes, tipografia editorial, refrão, pausas instrumentais e créditos, cada palavra nascendo quando é cantada, peças de edits de letra e duetos com um lado por cantor, com cortes na batida quando a faixa foi analisada e as cores da capa; sai da frente na hora para os anúncios. Esc sai.
 - O mini player também mostra a letra: a linha atual, palavra por palavra, e a próxima.
 
@@ -145,7 +145,7 @@ ambient_mode = true           # capa desfocada e brilhante atrás do site
 taskbar_controls = true       # botões na miniatura da barra de tarefas, progresso no botão da barra
 themed_tray_menu = true       # menu da bandeja no visual do app; false: o menu do Windows
 desktop_lyrics = true         # letra flutuante sobre a área de trabalho (abra pela bandeja)
-share_lyrics = true           # cartões de letra em imagem (abra pela bandeja)
+share_lyrics = true           # compartilhar a música, a letra ou um vídeo delas (abra pela bandeja)
 stage = false                 # experimental; um show em tela cheia sobre a letra (barra de título ou bandeja depois de reiniciar; Esc sai)
 listening_stats = true        # histórico em stats/plays.jsonl no perfil, mostrado na página Estatísticas das configurações
 navigation = true             # botões de voltar e avançar na barra de título

@@ -134,6 +134,7 @@ fn entries(app: &AppHandle) -> Vec<Entry> {
         list.push(item("desktop_lyrics_lock", label, None, true));
     }
     list.push(item("share_lyrics", "Share lyrics...", None, live.plugin("share_lyrics")));
+    list.push(item("share_song", "Share song...", None, live.plugin("share_lyrics")));
     if crate::stage::available() {
         list.push(item("stage", "Stage", None, !crate::game_mode::is_on()));
     }

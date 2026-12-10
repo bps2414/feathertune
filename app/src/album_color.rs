@@ -116,6 +116,16 @@ fn look(art: &Art) -> (Theme, Value) {
     (Theme { ink, glows }, page)
 }
 
+/// A cover's colors for share lyrics: the page's accent, ink and text on the accent, the glows, and its
+/// dominant colors (most common first), all `#rrggbb`.
+pub fn share_colors(art: &Art) -> Value {
+    let (theme, mut page) = look(art);
+    let hex = |c: &u32| format!("#{c:06x}");
+    page["dark_glows"] = json!(theme.glows.iter().map(hex).collect::<Vec<_>>());
+    page["dominant"] = json!(dominant_colors(art).iter().map(hex).collect::<Vec<_>>());
+    page
+}
+
 /// Four colors from dark to light around a hue (degrees), for a profile without a banner.
 pub fn hue_ramp(hue: f32) -> [u32; 4] {
     [

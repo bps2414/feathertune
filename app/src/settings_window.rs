@@ -6,7 +6,8 @@
 //!
 //! Isolation from the site (both directions):
 //! - The scheme is registered for every webview (a Tauri limitation), so the handler answers 403 to
-//!   any webview but `settings`: the site cannot load, embed or fetch these pages.
+//!   any webview but `settings` (and `share`, which gets the share window's own files, share_lyrics.rs):
+//!   the site cannot load, embed or fetch these pages.
 //! - `capabilities/settings-window.json` grants the `settings_*` commands (`settings_get`, `settings_set`,
 //!   `settings_action`, `settings_stats`, `settings_mix`, `settings_remote`, `settings_fonts`,
 //!   `settings_extensions`, `settings_profiles`, `settings_update`) to the webview labelled `settings` and local origins only. The site webview
@@ -48,8 +49,9 @@ use crate::stats::Stats;
 pub const SCHEME: &str = "feathertune";
 const LABEL: &str = "settings";
 const ORIGIN: &str = "http://feathertune.localhost";
-const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
-                   connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; \
+                   font-src 'self'; connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'; \
+                   frame-ancestors 'none'";
 
 const FILES: &[(&str, &str, &[u8])] = &[
     ("/", "text/html; charset=utf-8", include_bytes!("../settings/index.html")),
@@ -57,17 +59,22 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ("/settings.js", "text/javascript; charset=utf-8", include_bytes!("../settings/settings.js")),
 ];
 
-/// The URI scheme handler.
+/// The URI scheme handler: this window's files, and the share window's (share_lyrics.rs), each only to
+/// its own webview.
 pub fn protocol(ctx: UriSchemeContext<'_, Wry>, request: Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
-    let file = (ctx.webview_label() == LABEL && request.method() == "GET")
-        .then(|| FILES.iter().find(|(path, _, _)| *path == request.uri().path()))
-        .flatten();
+    let path = request.uri().path();
+    let file = match ctx.webview_label() {
+        _ if request.method() != "GET" => None,
+        LABEL => FILES.iter().find(|(p, _, _)| *p == path).map(|(_, mime, body)| (*mime, *body)),
+        crate::share_lyrics::LABEL => crate::share_lyrics::file(path),
+        _ => None,
+    };
     let builder = Response::builder()
         .header(header::CONTENT_SECURITY_POLICY, CSP)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::CACHE_CONTROL, "no-store");
     match file {
-        Some((_, mime, body)) => builder.header(header::CONTENT_TYPE, *mime).body(Cow::Borrowed(*body)),
+        Some((mime, body)) => builder.header(header::CONTENT_TYPE, mime).body(Cow::Borrowed(body)),
         None => builder.status(StatusCode::FORBIDDEN).body(Cow::Borrowed(&[][..])),
     }
     .expect("static response")
@@ -196,7 +203,7 @@ fn open_tab(app: &AppHandle, tab: &str) {
 
 /// Centered over the main window, kept inside its monitor's work area (and no larger than it); without
 /// the main window on screen, centered on the screen.
-fn place(window: &tauri::WebviewWindow, main: Option<&tauri::Window>) {
+pub(crate) fn place(window: &tauri::WebviewWindow, main: Option<&tauri::Window>) {
     let Some(main) = main else {
         let _ = window.center();
         return;

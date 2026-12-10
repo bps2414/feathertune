@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Share</title>
+  <link rel="stylesheet" href="/share.css">
+  <script type="module" src="/share.js"></script>
+</head>
+<body>
+  <div class="glows" aria-hidden="true"><i></i><i></i><i></i></div>
+
+  <header class="top">
+    <div class="modes" role="tablist" aria-label="What to share">
+      <button type="button" role="tab" data-mode="song">Song</button>
+      <button type="button" role="tab" data-mode="lyrics">Lyrics</button>
+      <button type="button" role="tab" data-mode="video">Video</button>
+    </div>
+    <div class="track" id="track"></div>
+  </header>
+
+  <main>
+    <aside class="lines-panel" id="lines-panel">
+      <div class="panel-head">
+        <span class="panel-title" id="lines-title">Lines</span>
+        <button type="button" class="ghost small" id="clear">Clear</button>
+      </div>
+      <p class="hint" id="lines-hint"></p>
+      <ol class="lines" id="lines"></ol>
+      <p class="hint foot" id="lines-source"></p>
+    </aside>
+
+    <section class="stage">
+      <div class="preview-box" id="preview-box">
+        <canvas id="preview" aria-label="Preview"></canvas>
+        <div class="empty" id="empty" hidden></div>
+      </div>
+      <div class="timeline" id="timeline" hidden>
+        <button type="button" class="icon" id="play" aria-label="Play">&#9654;</button>
+        <input type="range" id="scrub" min="0" max="1000" value="0" aria-label="Time">
+        <span class="clock" id="clock">0:00 / 0:00</span>
+        <label class="check"><input type="checkbox" id="follow"> <span>Follow the player</span></label>
+      </div>
+      <p class="hint start-at" id="start-at" hidden></p>
+      <div class="actions">
+        <div class="status" id="status" role="status"></div>
+        <button type="button" id="cancel" hidden>Cancel</button>
+        <button type="button" id="copy">Copy</button>
+        <button type="button" id="save-png" class="primary">Save PNG</button>
+        <button type="button" id="save-frame" hidden>Save frame</button>
+        <button type="button" id="save-gif" hidden>Save GIF</button>
+        <button type="button" id="save-mp4" class="primary" hidden>Save MP4</button>
+      </div>
+    </section>
+
+    <aside class="options" id="options">
+      <section>
+        <h3>Template</h3>
+        <div class="templates" id="templates"></div>
+      </section>
+      <section>
+        <h3>Format</h3>
+        <div class="chips" id="formats"></div>
+      </section>
+      <div id="groups"></div>
+      <section class="presets">
+        <h3>My styles</h3>
+        <div class="row">
+          <input type="text" id="preset-name" maxlength="40" placeholder="Name of this style" aria-label="Name of this style">
+          <button type="button" id="preset-save">Save</button>
+        </div>
+        <ul id="presets"></ul>
+        <button type="button" class="ghost small" id="reset">Back to the template's look</button>
+      </section>
+    </aside>
+  </main>
+</body>
+</html>

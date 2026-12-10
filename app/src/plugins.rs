@@ -178,14 +178,17 @@ pub const PLUGINS: &[Plugin] = &[
     },
     Plugin {
         id: "share_lyrics",
-        name: "Share lyrics",
-        summary: "Turns lines of a song into a picture to share.",
-        description: "Makes a picture card of the synced lyrics: pick any lines (skipped ones are marked), choose \
-                      a look (cover colors, album ink, dark or paper), then copy it or save it as a PNG. Open it \
-                      from the title bar, the tray or below. Uses the same lyrics sources as Synced lyrics, even \
-                      with that one off.",
-        cost: "Closed: inside the noise (-0.2 points of CPU, +1 MB private against off, 3 runs). Open: 5.2% CPU and \
-               535 MB private (+26 MB against base; the CPU is not comparable with base, see docs/DESIGN.md).",
+        name: "Share",
+        summary: "Turns the song, its lines or a sung part into a picture or a video to share.",
+        description: "An editor for the track playing: the song alone (its cover on a gradient of its colors), \
+                      any lines of the synced lyrics, or a video of a run of lines animated word by word (MP4 or \
+                      GIF, with no sound: add the music where you post it). Templates, formats for stories and \
+                      posts, fonts, colors, a translation into any language, effects and saved styles. Copy it or \
+                      save it to Downloads. Open it from the title bar, the tray or below. Uses the same lyrics \
+                      sources as Synced lyrics, even with that one off.",
+        cost: "Closed: inside the noise (-0.2 points of CPU, +1 MB private against off, 3 runs; measured with the \
+               earlier native window, which this one replaced). Open: not measured yet (a page of its own while \
+               open, like the settings window; drawn only on change, a video preview only while playing).",
         default_on: true,
         live: false,
         legacy: None,

@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "share-window",
+  "description": "The share window (our own page on the feathertune scheme) may read the current track, its lyrics and cover, translate the lines, read installed fonts, save its own choices and save or copy the files it makes. Only that webview, only local origins: the site webview never matches.",
+  "local": true,
+  "webviews": ["share"],
+  "permissions": ["allow-share-get", "allow-share-position", "allow-share-translate", "allow-share-font", "allow-share-prefs", "allow-share-copy", "allow-share-save", "allow-share-reveal"]
+}

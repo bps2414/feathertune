@@ -197,6 +197,13 @@ function canvas(w, h) {
   const c = new OffscreenCanvas(Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
   return [c, c.getContext('2d')];
 }
+// A blur filter of `px` in layout pixels: canvas filters ignore the transform, so a scaled preview or a
+// smaller GIF would blur relatively more than the full-size picture.
+function blurFilter(ctx, px) {
+  const t = ctx.getTransform();
+  return `blur(${(px * Math.hypot(t.a, t.b)).toFixed(2)}px)`;
+}
+
 // The cover, blurred over a W × H area (made at a quarter size, drawn scaled).
 function blurred(S, W, H, strength = 1) {
   return asset(S, `blur:${W}x${H}:${strength}`, () => {
@@ -593,7 +600,7 @@ function drawLiveLine(ctx, it, x, y, w, o, color, accent, onAccent, t, alpha, st
         case 'blur':
           if (appear <= 0) break;
           ctx.globalAlpha = alpha * appear;
-          if (appear < 1) ctx.filter = `blur(${((1 - appear) * it.px * 0.16).toFixed(1)}px)`;
+          if (appear < 1) ctx.filter = blurFilter(ctx, (1 - appear) * it.px * 0.16);
           fillToken(ctx, o, tk.text, tx, ry, it.px);
           ctx.filter = 'none';
           break;
@@ -1595,7 +1602,7 @@ define({
     const lines = S.lines.length ? S.lines : [{ ms: 0, endMs: 1, text: S.track.title || '', words: [] }];
     const box = { x: m.l, y: m.t + 40, w, h: H - m.t - m.b - 120 };
     ctx.save();
-    ctx.filter = 'blur(1.6px)';
+    ctx.filter = blurFilter(ctx, 1.6);
     if (A && S.lines.length) drawVideoLines(ctx, { ...S, lines }, o, box, color, color, fill, A, false);
     else {
       const L = fitLines(ctx, lines, o, w, box.h, 150);

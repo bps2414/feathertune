@@ -2,6 +2,13 @@
 
 O que mudou em cada versão do feathertune. Os instaladores estão na [página de releases](https://github.com/bps2414/feathertune/releases). (English: [CHANGELOG.md](CHANGELOG.md))
 
+## 1.8.0 — 2026-12-13
+
+- **App mais leve no Windows:** uma passada em inicialização, CPU, memória e desenho. Os dados da página vão assim que ela fica pronta, o grafo de áudio só começa quando um efeito, a análise, o crossfade ou o visualizador precisa dele, as letras mantêm menos camadas com brilho, e a barra de título, as letras e as capas reaproveitam o que já desenharam.
+- **Menos memória na bandeja:** com a janela oculta, o app libera os caches da página e reduz a memória dos seus processos a cada dois minutos.
+- **Menos checagens no filtro de rastreadores:** com uma lista curta, só as requisições aos hosts da lista são checadas.
+- Ainda não medido: o ganho em CPU, memória e tempo de inicialização.
+
 ## 1.7.0 — 2026-12-10
 
 - **Um editor novo de compartilhar:** compartilhe só a música (a capa sobre um fundo feito das cores dela, em gradiente quando a capa tem um), a letra com a capa ou um vídeo curto de um trecho. Abra pelo botão de compartilhar da letra ou por **Compartilhar música...** no menu da bandeja.

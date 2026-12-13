@@ -2,6 +2,13 @@
 
 What changed in each release of feathertune. Installers are on the [releases page](https://github.com/bps2414/feathertune/releases). (pt-BR: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md))
 
+## 1.8.0 — 2026-12-13
+
+- **A lighter app on Windows:** a pass over startup, CPU, memory and drawing. The page's data is sent as soon as the page is ready, the audio graph starts only when an effect, analysis, crossfade or the visualizer needs it, the lyrics keep fewer glowing layers, and the title bar, lyrics and covers reuse what they already drew.
+- **Less memory in the tray:** while the window is hidden, the app frees the page's caches and trims the memory of its processes every two minutes.
+- **Fewer tracker-filter checks:** with a short list, only requests to the listed hosts are checked.
+- Not measured yet: the gains in CPU, memory and startup time.
+
 ## 1.7.0 — 2026-12-10
 
 - **A new share editor:** share the song alone (the cover over a background made from its colors, a gradient when the cover has one), lyrics with the cover, or a short video of a part of the song. Open it from the lyrics' share button or from **Share song...** in the tray menu.

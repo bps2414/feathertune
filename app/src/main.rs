@@ -80,9 +80,12 @@ const START_URL: &str = "https://music.youtube.com";
 // wry's defaults (dropped once we pass our own args), Chromium's media keys and flyout entry (ours
 // is in smtc.rs), and unused Edge/Chromium subsystems that consume memory or background CPU without
 // affecting playback, sign-in, GPU rendering or ads. Keep every disabled feature in this single
-// --disable-features and every enabled feature in the single --enable-features: Chromium only honors
-// the last one of each. DeviceBoundSessions / PersistDeviceBoundSessions: with them on, Google binds
-// the sign-in to a short-lived cookie and restarts signed out; off keeps plain cookies.
+// --disable-features: Chromium only honors the last one. DeviceBoundSessions /
+// PersistDeviceBoundSessions: with them on, Google binds the sign-in to a short-lived cookie and
+// restarts signed out; off keeps plain cookies. Do not add --enable-features, --disable-sync or
+// --disable-default-apps: with any of them the WebView2 browser process starts outside this
+// process's tree (its parent is explorer.exe), which hides it from measure.ps1. Keep
+// WebRtcHideLocalIpsWithMdns on: off, WebRTC shows the page the local IP addresses.
 const DISABLED_FEATURES: &[&str] = &[
     "msWebOOUI",
     "msPdfOOUI",
@@ -98,7 +101,6 @@ const DISABLED_FEATURES: &[&str] = &[
     "GlobalMediaControls",
     "LiveCaption",
     "SpeechRecognition",
-    "WebRtcHideLocalIpsWithMdns",
     "InterestFeedContentSuggestions",
     "MediaFeeds",
     "PreloadMediaEngagementData",
@@ -108,8 +110,6 @@ const DISABLED_FEATURES: &[&str] = &[
     "msFloatyMode",
     "msAbydos",
 ];
-const ENABLED_FEATURES: &[&str] =
-    &["msWebView2CancelInitialNavigation", "msWebView2SimulateMemoryPressureWhenInactive", "msWebView2CodeCache"];
 
 const BAR_PROBE: &str = "(() => { const b = document.querySelector('ytmusic-player-bar'); \
     return !!b && b.getBoundingClientRect().height > 0 && !!b.querySelector('.title')?.textContent.trim() })()";
@@ -400,19 +400,15 @@ fn configure_site_webview(site: &Webview) {
     });
 }
 
-/// The WebView2 command line: the single --disable-features and --enable-features plus lean defaults.
+/// The WebView2 command line: the single --disable-features, a 64 MB disk cache and autoplay.
 fn browser_args(settings: &settings::Browser) -> String {
     let features: Vec<&str> = DISABLED_FEATURES.iter().copied().chain(settings.disabled_features()).collect();
     // Animations follow their plugin switches, not Windows' animation effects (which the page would
     // otherwise see as prefers-reduced-motion).
     format!(
-        "--disable-features={} --enable-features={} \
-         --no-first-run --disable-background-networking --disable-sync --disable-default-apps \
-         --disable-extensions --disable-component-extensions-with-background-pages \
-         --disable-domain-reliability --disable-breakpad --disk-cache-size=67108864 \
+        "--disable-features={} --disk-cache-size=67108864 \
          --autoplay-policy=no-user-gesture-required --force-prefers-no-reduced-motion",
         features.join(","),
-        ENABLED_FEATURES.join(","),
     )
 }
 

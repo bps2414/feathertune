@@ -175,7 +175,8 @@ const media = () => feathertune.dom?.video?.() ?? document.querySelector('video'
 let lastArtRaw = '';
 let lastArtUrls = { cover: '', vinyl: '', mini: '' };
 const sizedArtUrl = (url, size) => {
-  if (url.hostname.endsWith('googleusercontent.com') || url.hostname.endsWith('ggpht.com')) {
+  const h = url.hostname;
+  if (['googleusercontent.com', 'ggpht.com'].some((d) => h === d || h.endsWith('.' + d))) {
     return url.href.replace(/=w\d+-h\d+[^&]*/i, `=w${size}-h${size}-l90-rj`);
   }
   return url.href;

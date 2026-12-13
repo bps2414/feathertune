@@ -341,7 +341,7 @@ impl Settings {
 
     pub fn parse(text: &str) -> Result<Settings, toml::de::Error> {
         let raw: toml::Table = toml::from_str(text)?;
-        let mut settings: Settings = toml::from_str(text)?;
+        let mut settings: Settings = toml::Value::Table(raw.clone()).try_into()?;
         settings.raw = raw;
         Ok(settings)
     }

@@ -418,6 +418,7 @@ pub fn apply(app: &AppHandle) {
 /// The album colors changed: the sessions get the state again with them.
 pub fn refresh(app: &AppHandle) {
     if let Some(remote) = app.try_state::<Remote>()
+        && !remote.lock().sessions.is_empty()
         && let Some(state) = state_json(&*remote.host)
     {
         remote.broadcast(state);

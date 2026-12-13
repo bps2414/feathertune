@@ -76,12 +76,18 @@ pub fn start(app: &AppHandle) {
                     let id = event.state().track.id.clone();
                     if id != last {
                         last = id;
-                        push(&app);
+                        let live = app.state::<Live>();
+                        if live.plugin("crossfade") || live.plugin("track_analysis") || live.plugin("skip_silence") {
+                            push(&app);
+                        }
                     }
                 }
                 Err(RecvError::Lagged(_)) => {
                     last = app.state::<Player>().current().and_then(|s| s.track.id);
-                    push(&app);
+                    let live = app.state::<Live>();
+                    if live.plugin("crossfade") || live.plugin("track_analysis") || live.plugin("skip_silence") {
+                        push(&app);
+                    }
                 }
                 Err(RecvError::Closed) => break,
             }
@@ -100,6 +106,7 @@ pub fn push(app: &AppHandle) {
     if !loaded() {
         return;
     }
+    crate::deck::wake();
     let _guard = LOCK.lock().unwrap();
     let mut data = payload(&app.state::<Live>().get());
     let current = app.state::<Player>().current().and_then(|s| s.track.id);

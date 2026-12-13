@@ -122,7 +122,7 @@ pub fn show(app: &AppHandle, root: PathBuf) -> bool {
 fn run(app: &AppHandle, root: &std::path::Path) {
     updater::cleanup(root);
     if updater::installed(root) {
-        match updater::check() {
+        match updater::check_startup(root) {
             Ok(Some(update)) => {
                 let text = |fraction: Option<f32>| match fraction {
                     Some(f) => tf("Downloading version {} ({}%)", &[&update.version, &format!("{:.0}", f * 100.0)]),
@@ -172,9 +172,8 @@ pub fn set(status: &str, fraction: Option<f32>) {
     }
 }
 
-/// The page's `load` event: the site is a single-page app that draws itself afterwards, so the
-/// screen stays until its first content is on the page (or `PAINT_WAIT` passes: a sign-in or error
-/// page never has it) and a moment longer for the paint. Called on every load; only the first counts.
+/// Triggered as soon as the document reaches `DOMContentLoaded` (or `load` as fallback): probes
+/// quickly until the SPA has rendered its first content, then reveals the window after one frame.
 pub fn page_loaded(app: &AppHandle) {
     static WATCHING: AtomicBool = AtomicBool::new(false);
     if !ACTIVE.load(Ordering::Relaxed) || WATCHING.swap(true, Ordering::Relaxed) {
@@ -195,9 +194,11 @@ pub fn page_loaded(app: &AppHandle) {
                     }
                 });
             }
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(50));
         }
-        std::thread::sleep(Duration::from_millis(300));
+        if ACTIVE.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         step_done(&app, PAGE);
     });
 }

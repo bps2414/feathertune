@@ -12,7 +12,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
@@ -48,6 +48,9 @@ pub fn cleanup(root: &Path) {
     }
 }
 
+const CHECK_STAMP: &str = "update-checked";
+const STARTUP_CHECK_TTL: Duration = Duration::from_secs(3600);
+
 fn agent(redirects: u32, timeout: Duration) -> ureq::Agent {
     ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
@@ -56,14 +59,47 @@ fn agent(redirects: u32, timeout: Duration) -> ureq::Agent {
             )
             .user_agent(concat!("feathertune/", env!("CARGO_PKG_VERSION")))
             .max_redirects(redirects)
+            .timeout_connect(Some(Duration::from_secs(2)))
             .timeout_global(Some(timeout))
             .build(),
     )
 }
 
+/// Whether a clean up-to-date check already succeeded within `ttl`.
+pub fn checked_recently(root: &Path, ttl: Duration) -> bool {
+    let Ok(text) = std::fs::read_to_string(root.join(CHECK_STAMP)) else { return false };
+    let Ok(secs) = text.trim().parse::<u64>() else { return false };
+    let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else { return false };
+    now.as_secs().saturating_sub(secs) < ttl.as_secs()
+}
+
+/// Records the current timestamp after a clean up-to-date check.
+pub fn mark_checked(root: &Path) {
+    if let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) {
+        let _ = crate::settings::write_atomic(&root.join(CHECK_STAMP), now.as_secs().to_string());
+    }
+}
+
+/// Fast startup check used by the launcher: skips the network if checked cleanly in the last hour
+/// and uses tighter timeouts so offline or flaky connections do not stall startup.
+pub fn check_startup(root: &Path) -> Result<Option<Update>, String> {
+    if checked_recently(root, STARTUP_CHECK_TTL) {
+        return Ok(None);
+    }
+    let result = check_with_timeout(Duration::from_secs(3));
+    if matches!(result, Ok(None)) {
+        mark_checked(root);
+    }
+    result
+}
+
 /// `Ok(None)`: this is the newest version.
 pub fn check() -> Result<Option<Update>, String> {
-    let mut response = agent(0, Duration::from_secs(6))
+    check_with_timeout(Duration::from_secs(6))
+}
+
+fn check_with_timeout(timeout: Duration) -> Result<Option<Update>, String> {
+    let mut response = agent(0, timeout)
         .get(LATEST)
         .header("Accept", "application/vnd.github+json")
         .call()

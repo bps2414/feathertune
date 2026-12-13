@@ -291,6 +291,7 @@ html[data-feathertune-immersive-idle] #feathertune-immersive-hud {
   pointer-events: none;
   overflow: hidden;
   background: var(--feathertune-ink, #0b0d14);
+  contain: strict;
 }
 
 /* When ambient mode is active, let #feathertune-ambient's pre-blurred field shine through. */
@@ -338,6 +339,7 @@ html[data-feathertune-immersive][data-feathertune-ambient] #feathertune-immersiv
   height: calc(var(--ft-bar, 72px) * 2.2);
   z-index: 35;
   pointer-events: none;
+  contain: layout style paint;
   background: linear-gradient(
     to top,
     rgba(0, 0, 0, 0.62) 0%,

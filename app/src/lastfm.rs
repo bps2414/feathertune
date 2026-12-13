@@ -115,21 +115,38 @@ pub fn start(app: &AppHandle, settings: &Settings, profile: &Path) -> Option<Las
             .timeout_global(Some(Duration::from_secs(15)))
             .build(),
     );
-    let session = keyring::Entry::new(KEYRING_SERVICE, &crate::profiles::credential(KEYRING_USER))
-        .and_then(|e| e.get_password())
-        .ok();
     let lastfm = LastFm(Arc::new(Inner {
         api_key: api_key.to_owned(),
         secret: secret.to_owned(),
         agent,
-        session: Mutex::new(session),
+        session: Mutex::new(None),
         authenticating: AtomicBool::new(false),
         on_change: Mutex::new(None),
     }));
     let rx = app.state::<Player>().subscribe();
-    let queue = Queue::load(profile.join("lastfm-queue.json"));
+    let queue_path = profile.join("lastfm-queue.json");
     let worker = lastfm.clone();
-    std::thread::spawn(move || worker.run(rx, queue));
+    std::thread::spawn(move || {
+        let session = keyring::Entry::new(KEYRING_SERVICE, &crate::profiles::credential(KEYRING_USER))
+            .and_then(|e| e.get_password())
+            .ok();
+        if let Some(key) = session {
+            let changed = {
+                let mut current = worker.0.session.lock().unwrap();
+                let was_none = current.is_none();
+                if was_none {
+                    *current = Some(key);
+                }
+                was_none
+            };
+            let on_change = worker.0.on_change.lock().unwrap().clone();
+            if changed && let Some(f) = on_change {
+                f(true);
+            }
+        }
+        let queue = Queue::load(queue_path);
+        worker.run(rx, queue);
+    });
     Some(lastfm)
 }
 

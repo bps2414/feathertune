@@ -19,15 +19,16 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, E_INVALIDARG, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D1_ALPHA_MODE, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F,
-    D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE, D2D1_ALPHA_MODE_IGNORE, D2D1_ALPHA_MODE_PREMULTIPLIED,
+    D2D1_COLOR_F, D2D1_GRADIENT_STOP, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT,
-    D2D1_GAMMA_1_0, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1BitmapBrush, ID2D1Brush, ID2D1DCRenderTarget,
-    ID2D1Factory, ID2D1LinearGradientBrush, ID2D1RadialGradientBrush, ID2D1SolidColorBrush,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE, D2D1_DRAW_TEXT_OPTIONS_CLIP,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_FEATURE_LEVEL_DEFAULT, D2D1_GAMMA_1_0,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES, D2D1_RENDER_TARGET_PROPERTIES,
+    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1BitmapBrush, ID2D1BitmapRenderTarget, ID2D1Brush,
+    ID2D1DCRenderTarget, ID2D1Factory, ID2D1LinearGradientBrush, ID2D1RadialGradientBrush, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT,
@@ -438,11 +439,29 @@ impl Canvas<'_> {
     }
 
     pub fn text(&self, text: &str, format: &IDWriteTextFormat, r: D2D_RECT_F, color: D2D1_COLOR_F) {
-        let text: Vec<u16> = text.encode_utf16().collect();
+        let mut stack = [0u16; 128];
+        let mut heap = Vec::new();
+        let slice: &[u16] = if text.len() <= stack.len() {
+            let mut n = 0;
+            for u in text.encode_utf16() {
+                if n < stack.len() {
+                    stack[n] = u;
+                    n += 1;
+                } else {
+                    heap.clear();
+                    heap.extend(text.encode_utf16());
+                    break;
+                }
+            }
+            if heap.is_empty() { &stack[..n] } else { &heap }
+        } else {
+            heap.extend(text.encode_utf16());
+            &heap
+        };
         unsafe {
             self.brush.SetColor(&color);
             self.target.DrawText(
-                &text,
+                slice,
                 format,
                 &r,
                 self.brush,
@@ -481,6 +500,103 @@ impl GlowSets {
 
     pub fn get(&self, theme: &Theme) -> Option<&[ID2D1RadialGradientBrush]> {
         self.sets.iter().find(|(t, _)| t == theme).map(|(_, set)| set.as_slice())
+    }
+}
+
+/// Low-resolution compatible bitmap render target (128×16 px) for soft radial glows: shades ~60×
+/// fewer pixels on the software DC target and bilinearly upscales onto the destination strip with
+/// identical smoothness.
+#[derive(Default)]
+pub struct GlowStrip {
+    generation: u32,
+    rt: Option<ID2D1BitmapRenderTarget>,
+    sets: Vec<(Theme, [ID2D1RadialGradientBrush; 4])>,
+}
+
+impl GlowStrip {
+    const WIDTH: f32 = 128.0;
+    const HEIGHT: f32 = 16.0;
+
+    /// Renders `ink` plus normalized glows `(x, y, rx, ry, alpha)` for `layers` into the cached
+    /// low-res surface and blits it bilinearly onto `dest`. Returns `false` if the compatible target
+    /// is unavailable.
+    pub fn draw(
+        &mut self,
+        c: &Canvas,
+        dest: D2D_RECT_F,
+        ink: D2D1_COLOR_F,
+        layers: &[(Theme, f32)],
+        glows: &[(f32, f32, f32, f32, f32); 4],
+    ) -> bool {
+        if self.generation != c.generation || self.rt.is_none() {
+            self.sets.clear();
+            self.generation = c.generation;
+            let size = D2D_SIZE_F { width: Self::WIDTH, height: Self::HEIGHT };
+            let px = D2D_SIZE_U { width: Self::WIDTH as u32, height: Self::HEIGHT as u32 };
+            self.rt = unsafe {
+                c.target
+                    .CreateCompatibleRenderTarget(
+                        Some(&size),
+                        Some(&px),
+                        None,
+                        D2D1_COMPATIBLE_RENDER_TARGET_OPTIONS_NONE,
+                    )
+                    .ok()
+            };
+        }
+        let Some(rt) = &self.rt else { return false };
+        self.sets.retain(|(t, _)| layers.iter().any(|(lt, _)| lt == t));
+        for &(theme, _) in layers {
+            if self.sets.iter().any(|(t, _)| *t == theme) {
+                continue;
+            }
+            let make = |hex: u32| -> Option<ID2D1RadialGradientBrush> {
+                let color = rgb(hex);
+                let stops = [
+                    D2D1_GRADIENT_STOP { position: 0.0, color },
+                    D2D1_GRADIENT_STOP { position: 0.45, color: with_alpha(color, 0.55) },
+                    D2D1_GRADIENT_STOP { position: 1.0, color: with_alpha(color, 0.0) },
+                ];
+                let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES {
+                    center: point(0.0, 0.0),
+                    gradientOriginOffset: point(0.0, 0.0),
+                    radiusX: 1.0,
+                    radiusY: 1.0,
+                };
+                unsafe {
+                    let stops = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_1_0, D2D1_EXTEND_MODE_CLAMP).ok()?;
+                    rt.CreateRadialGradientBrush(&props, None, &stops).ok()
+                }
+            };
+            if let (Some(b0), Some(b1), Some(b2), Some(b3)) =
+                (make(theme.glows[0]), make(theme.glows[1]), make(theme.glows[2]), make(theme.glows[3]))
+            {
+                self.sets.push((theme, [b0, b1, b2, b3]));
+            }
+        }
+        let full = rect(0.0, 0.0, Self::WIDTH, Self::HEIGHT);
+        unsafe {
+            rt.BeginDraw();
+            rt.Clear(Some(&ink));
+            for &(theme, share) in layers {
+                let Some((_, set)) = self.sets.iter().find(|(t, _)| *t == theme) else { continue };
+                for (&(x, y, rx, ry, alpha), brush) in glows.iter().zip(set.iter()) {
+                    brush.SetCenter(point(x * Self::WIDTH, y * Self::HEIGHT));
+                    brush.SetRadiusX(rx * Self::WIDTH);
+                    brush.SetRadiusY(ry * Self::HEIGHT);
+                    brush.SetOpacity(alpha * share);
+                    rt.FillRectangle(&full, brush);
+                }
+            }
+            if rt.EndDraw(None, None).is_err() {
+                self.rt = None;
+                self.sets.clear();
+                return false;
+            }
+            let Ok(bitmap) = rt.GetBitmap() else { return false };
+            c.target.DrawBitmap(&bitmap, Some(&dest), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+        }
+        true
     }
 }
 

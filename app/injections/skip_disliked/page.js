@@ -19,18 +19,19 @@ let skippedId = null;
 let inARow = 0;
 let timer = 0;
 
+const getPlayer = () => feathertune.dom?.player?.() ?? document.querySelector(SELECTORS.player);
 const adShowing = (player) => player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting');
 const trackId = (player) =>
   player.getVideoData?.()?.video_id || new URLSearchParams(location.search).get('v');
 
 const check = (id) => {
-  const player = document.querySelector(SELECTORS.player);
+  const player = getPlayer();
   if (!player || adShowing(player) || trackId(player) !== id) return;
   if (document.querySelector(SELECTORS.like)?.getAttribute('like-status') !== 'DISLIKE') {
     // It plays: after 10 s the streak of skips is over.
     timer = setTimeout(() => {
-      const video = document.querySelector('video');
-      const now = document.querySelector(SELECTORS.player);
+      const video = feathertune.dom?.video?.() ?? document.querySelector('video');
+      const now = getPlayer();
       if (now && trackId(now) === id && video && feathertune.clock.time(video) >= PLAYED_MS / 1000) inARow = 0;
     }, PLAYED_MS);
     return;
@@ -43,7 +44,7 @@ const check = (id) => {
 
 const onMedia = (e) => {
   if (!(e.target instanceof HTMLVideoElement)) return;
-  const player = document.querySelector(SELECTORS.player);
+  const player = getPlayer();
   // During an ad nothing is recorded: the track is looked at when its own audio starts.
   if (!player || adShowing(player)) return;
   const id = trackId(player);

@@ -79,12 +79,34 @@ pub fn install(webview: &Webview, profile: &Path, log_blocked: bool) {
     });
 }
 
+/// Above this many non-exempt blocked hosts (e.g. a huge custom user list), fall back to `"*"`
+/// instead of registering thousands of individual WebView2 URL filters.
+const MAX_TARGETED_HOSTS: usize = 64;
+
 unsafe fn attach(wv: &PlatformWebview, rules: &str, log_blocked: bool) -> windows_core::Result<()> {
+    use windows_core::HSTRING;
+
     let hosts = blocked_hosts(rules);
+    let patterns = filter_patterns(&hosts);
+    if matches!(&patterns, Some(list) if list.is_empty()) {
+        return Ok(());
+    }
     let environment = wv.environment();
     let core = unsafe { wv.controller().CoreWebView2()? };
-    for context in CONTEXTS {
-        unsafe { core.AddWebResourceRequestedFilter(w!("*"), *context)? };
+    match patterns {
+        Some(list) => {
+            for pattern in list {
+                let pattern = HSTRING::from(pattern);
+                for context in CONTEXTS {
+                    unsafe { core.AddWebResourceRequestedFilter(&pattern, *context)? };
+                }
+            }
+        }
+        None => {
+            for context in CONTEXTS {
+                unsafe { core.AddWebResourceRequestedFilter(w!("*"), *context)? };
+            }
+        }
     }
 
     let mut logged = HashSet::new();
@@ -111,6 +133,25 @@ unsafe fn attach(wv: &PlatformWebview, rules: &str, log_blocked: bool) -> window
     }));
     let mut token = 0;
     unsafe { core.add_WebResourceRequested(&handler, &mut token) }
+}
+
+/// Builds exact WebView2 URL filter patterns for non-exempt blocked hosts (`None` when the list is
+/// too large and should fall back to `"*"`). Keeps every first-party and media request out of the
+/// COM handler completely.
+fn filter_patterns(hosts: &Hosts) -> Option<Vec<String>> {
+    let mut active: Vec<&str> = hosts.blocked.iter().map(String::as_str).filter(|h| !exempt(h)).collect();
+    if active.len() > MAX_TARGETED_HOSTS {
+        return None;
+    }
+    active.sort_unstable();
+    let mut out = Vec::with_capacity(active.len() * 4);
+    for host in active {
+        out.push(format!("https://{host}/*"));
+        out.push(format!("http://{host}/*"));
+        out.push(format!("https://*.{host}/*"));
+        out.push(format!("http://*.{host}/*"));
+    }
+    Some(out)
 }
 
 /// Whole-host block and exception rules extracted from privacy lists.
@@ -252,5 +293,23 @@ mod tests {
         assert!(!listed(&hosts, "sub.tracker.com"));
         assert!(!listed(&hosts, "deep.sub.tracker.com"));
         assert!(listed(&hosts, "f.com"));
+    }
+
+    #[test]
+    fn targeted_patterns_skip_exempt_hosts_and_fall_back_on_large_lists() {
+        let bundled = blocked_hosts(BUNDLED_LIST);
+        let patterns = filter_patterns(&bundled).expect("bundled list uses targeted filters");
+        assert_eq!(patterns.len(), bundled.blocked.len() * 4);
+        assert!(patterns.iter().any(|p| p == "https://google-analytics.com/*"));
+        assert!(patterns.iter().any(|p| p == "https://*.google-analytics.com/*"));
+
+        let exempt_only = blocked_hosts("||music.youtube.com^\n||doubleclick.net^");
+        assert_eq!(filter_patterns(&exempt_only), Some(Vec::new()));
+
+        let mut big = String::new();
+        for i in 0..=MAX_TARGETED_HOSTS {
+            big.push_str(&format!("||tracker{i}.example.com^\n"));
+        }
+        assert_eq!(filter_patterns(&blocked_hosts(&big)), None);
     }
 }

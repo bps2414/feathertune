@@ -39,7 +39,7 @@
 //!   track or the width change. A theme or shape flow also runs only while the window is on screen.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -152,6 +152,7 @@ const GAME_ON_LIGHT: u32 = 0x15803d;
 /// The track the strip shows and the seed of its shape.
 #[derive(Default)]
 struct Now {
+    version: u64,
     seed: u64,
     title: String,
     artist: String,
@@ -159,11 +160,13 @@ struct Now {
 
 impl Now {
     fn of(state: Option<&State>) -> Now {
-        let Some(s) = state else { return Now::default() };
+        static VERSION: AtomicU64 = AtomicU64::new(1);
+        let version = VERSION.fetch_add(1, Ordering::Relaxed);
+        let Some(s) = state else { return Now { version, ..Now::default() } };
         let key = s.track.id.clone().unwrap_or_else(|| format!("{}\n{}", s.track.title, s.track.artist));
         // FNV-1a: stable across runs, so a track keeps its shape.
         let seed = key.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
-        Now { seed, title: s.track.title.clone(), artist: s.track.artist.clone() }
+        Now { version, seed, title: s.track.title.clone(), artist: s.track.artist.clone() }
     }
 }
 
@@ -295,7 +298,7 @@ pub fn load_profile() {
 
 /// The current track line, kept until the track, the width or the brushes change.
 struct TrackLine {
-    key: (String, String, u32, u32, u32),
+    key: (u64, u32, u32, u32),
     layout: IDWriteTextLayout,
     left: f32,
 }
@@ -350,7 +353,8 @@ struct TitleBar {
     window: Window,
     controller: ICoreWebView2Controller,
     surface: gfx::Surface,
-    name: IDWriteTextFormat,
+    /// Cached layout of `APP_NAME` so it is shaped once instead of every animation frame.
+    name_layout: Option<IDWriteTextLayout>,
     track: IDWriteTextFormat,
     icons: IDWriteTextFormat,
     /// Our buttons' glyphs: larger than the caption glyphs, which keep the Windows size.
@@ -366,8 +370,8 @@ struct TitleBar {
     /// The frame timer's interval while it runs.
     ticking: Option<u32>,
     brushes: Option<Brushes>,
-    /// The glow brushes of the themes on screen.
-    glows: gfx::GlowSets,
+    /// Low-res compatible target (128×16 px) that renders the soft radial glows and upscales smoothly.
+    glow_strip: gfx::GlowStrip,
     /// Bumped when `brushes` is rebuilt (the track line holds one of them).
     brushes_id: u32,
     line: Option<TrackLine>,
@@ -435,13 +439,14 @@ pub fn install(app: &AppHandle, window: &Window, site: &Webview) -> tauri::Resul
             eprintln!("title bar: DirectWrite unavailable");
             return;
         };
-        let name_width = gfx::text_layout(APP_NAME, &name, 200.0, HEIGHT).map_or(140.0, |l| text_width(&l));
+        let name_layout = gfx::text_layout(APP_NAME, &name, 140.0, HEIGHT).ok();
+        let name_width = name_layout.as_ref().map_or(140.0, text_width);
         let controller = wv.controller();
         let bar = Box::new(RefCell::new(TitleBar {
             window,
             controller: controller.clone(),
             surface: gfx::Surface::default(),
-            name,
+            name_layout,
             track,
             icons,
             big_icons,
@@ -453,7 +458,7 @@ pub fn install(app: &AppHandle, window: &Window, site: &Webview) -> tauri::Resul
             last_frame: None,
             ticking: None,
             brushes: None,
-            glows: gfx::GlowSets::default(),
+            glow_strip: gfx::GlowStrip::default(),
             brushes_id: 0,
             line: None,
             name_width,
@@ -822,46 +827,35 @@ impl TitleBar {
         let t = t * t * (3.0 - 2.0 * t);
         let drifting = ANIMATED.load(Ordering::Relaxed);
         let time = self.time;
-        let shape: Vec<Glow> = glows(self.from)
-            .into_iter()
-            .zip(glows(self.to))
-            .enumerate()
-            .map(|(i, (a, b))| if drifting { drift(mix(a, b, t), i, time) } else { mix(a, b, t) })
-            .collect();
+        let from_glows = glows(self.from);
+        let to_glows = glows(self.to);
+        let glow_specs: [(f32, f32, f32, f32, f32); 4] = std::array::from_fn(|i| {
+            let g = mix(from_glows[i], to_glows[i], t);
+            let g = if drifting { drift(g, i, time) } else { g };
+            (g.x, g.y, g.rx, g.ry, GLOWS[i].1 * strength)
+        });
         let (hover, pressed) = (self.hover, self.pressed);
-        let (title, artist) = {
-            let now = self.now.lock().unwrap();
-            (now.title.clone(), now.artist.clone())
-        };
+        let now_version = self.now.lock().unwrap().version;
+        let now_ref = &self.now;
         let placed = self.place_chip(width, mini);
         let active = self.active;
         let accent = gfx::rgb(gfx::lerp_color(from.glows[0], to.glows[0], themes.t));
         let (chip, initial) = (&mut self.chip, &self.initial);
-        let (name, icons, big_icons, track) = (&self.name, &self.icons, &self.big_icons, &self.track);
+        let (name_layout, icons, big_icons, track) = (&self.name_layout, &self.icons, &self.big_icons, &self.track);
         let (brushes, brushes_id, line) = (&mut self.brushes, &mut self.brushes_id, &mut self.line);
-        let sets = &mut self.glows;
+        let glow_strip = &mut self.glow_strip;
         // The theme flow draws both sets of glows, each at its share of the opacity.
-        let layers = if from == to { vec![(to, 1.0)] } else { vec![(from, 1.0 - themes.t), (to, themes.t)] };
+        let (layers, layer_count) =
+            if from == to { ([(to, 1.0), (to, 0.0)], 1) } else { ([(from, 1.0 - themes.t), (to, themes.t)], 2) };
         self.surface.paint(hwnd, area, |c| {
             let strip = rect(0.0, 0.0, width, HEIGHT);
-            c.fill(strip, ink);
             if brushes.as_ref().is_none_or(|b| b.generation != c.generation || b.dark != dark) {
                 *brushes = Brushes::new(c, dark);
                 *brushes_id = brushes_id.wrapping_add(1);
             }
             let Some(b) = brushes.as_ref() else { return };
-            sets.prepare(c, &[from, to]);
-            for (theme, share) in &layers {
-                let Some(set) = sets.get(theme) else { continue };
-                for ((g, (_, alpha)), brush) in shape.iter().zip(GLOWS).zip(set) {
-                    unsafe {
-                        brush.SetCenter(point(g.x * width, g.y * HEIGHT));
-                        brush.SetRadiusX(g.rx * width);
-                        brush.SetRadiusY(g.ry * HEIGHT);
-                        brush.SetOpacity(alpha * strength * share);
-                    }
-                    c.fill_with(strip, brush);
-                }
+            if !glow_strip.draw(c, strip, ink, &layers[..layer_count], &glow_specs) {
+                c.fill(strip, ink);
             }
             // Glass: a sheen on the upper half and a lit bottom edge.
             c.fill_with(rect(0.0, 0.0, width, HEIGHT * 0.55), &b.sheen);
@@ -918,7 +912,9 @@ impl TitleBar {
                 c.text(icon, if ours(button) { big_icons } else { icons }, r, glyph);
             }
             let name_left = name_left();
-            c.text(APP_NAME, name, rect(name_left, 0.0, name_left + 140.0, HEIGHT), text);
+            if let Some(layout) = name_layout {
+                c.layout(layout, point(name_left, 0.0), text);
+            }
             // The profile: a glass pill with its photo, ringed in the theme's color, and its name.
             if let (Some(chip), Some((r, named))) = (chip.as_mut(), placed) {
                 let alpha = match () {
@@ -966,9 +962,10 @@ impl TitleBar {
                 None => name_left + 150.0,
             };
             let track_right = first_button_left(width, mini) - 24.0;
-            let key = (title, artist, track_right.to_bits(), *brushes_id, track_left.to_bits());
+            let key = (now_version, track_right.to_bits(), *brushes_id, track_left.to_bits());
             if line.as_ref().is_none_or(|l| l.key != key) {
-                *line = TrackLine::new(track, &key.0, &key.1, track_left, track_right, &b.dim)
+                let now = now_ref.lock().unwrap();
+                *line = TrackLine::new(track, &now.title, &now.artist, track_left, track_right, &b.dim)
                     .map(|l| TrackLine { key, ..l });
             }
             if let Some(l) = line.as_ref() {

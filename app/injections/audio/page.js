@@ -64,13 +64,13 @@ const guard = { done: false, zeroFrom: null, resumeAt: null };
 
 const siteState = () => {
   try {
-    return document.querySelector(SELECTORS.playerBar)?.getState?.() ?? null;
+    return (feathertune.dom?.playerBar?.() ?? document.querySelector(SELECTORS.playerBar))?.getState?.() ?? null;
   } catch {
     return null;
   }
 };
 const adNow = () => {
-  const player = document.querySelector(SELECTORS.player);
+  const player = feathertune.dom?.player?.() ?? document.querySelector(SELECTORS.player);
   if (!player) return true;
   if (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')) return true;
   return siteState()?.player?.adPlaying === true;
@@ -427,7 +427,6 @@ const createGraph = (element) => {
     nodes.bass.type = 'lowshelf';
     nodes.bass.frequency.value = BASS_HZ;
     nodes.bass.gain.value = 0;
-    testWorklet();
   }
   if (!sources.has(element)) {
     const source = ctx.createMediaElementSource(element);
@@ -435,7 +434,13 @@ const createGraph = (element) => {
     source.connect(nodes.input);
     sources.set(element, source);
   }
+  ensureWorklet();
+  if (!element.paused && ctx.state === 'suspended') ctx.resume().catch(() => {});
   apply();
+};
+
+const ensureWorklet = () => {
+  if (ctx && worklet === 'untested' && on('track_analysis')) testWorklet();
 };
 
 // Whether an AudioWorklet module from a Blob loads under the site's CSP (the probe reports it).
@@ -1671,7 +1676,7 @@ const skipSilence = (v, t) => {
 let observed = null;
 const adObserver = new MutationObserver(() => setAd(adNow()));
 const watchPlayer = () => {
-  const player = document.querySelector(SELECTORS.player);
+  const player = feathertune.dom?.player?.() ?? document.querySelector(SELECTORS.player);
   if (player && player !== observed) {
     adObserver.disconnect();
     adObserver.observe(player, { attributes: true, attributeFilter: ['class'] });
@@ -1795,23 +1800,87 @@ document.addEventListener('yt-navigate-finish', () => setTimeout(renderButtons, 
 // --- visualizer ---
 //
 // Bars or a wave under the artwork on the expanded player page, in the theme's accent color. One
-// requestAnimationFrame loop, only while the player page is open, the page visible, the window
-// focused and the music playing (no ad); the analyser is connected only meanwhile. Stopped, the
-// last frame stays; an ad hides it.
+// requestAnimationFrame loop, only while the player page is open (and not hidden by immersive mode or
+// stage), the page visible, the window focused and the music playing (no ad); the analyser is connected
+// only meanwhile. Stopped, the last frame stays; an ad or hiding clears the canvas backing store.
 
 const VIS_BARS = 48;
-const vis = { canvas: null, g: null, raf: 0, bytes: null, color: '#fff', frames: 0, skip: 0 };
-const playerOpen = () => !!document.querySelector(SELECTORS.layout)?.hasAttribute(SELECTORS.playerOpenAttr);
-const visWanted = () =>
+const vis = {
+  canvas: null,
+  g: null,
+  raf: 0,
+  bytes: null,
+  color: '#fff',
+  frames: 0,
+  skip: 0,
+  w: 0,
+  h: 0,
+  bins: null,
+  binKey: '',
+};
+let cachedLayout = null;
+const getLayout = () =>
+  cachedLayout?.isConnected ? cachedLayout : (cachedLayout = document.querySelector(SELECTORS.layout));
+const playerOpen = () => !!getLayout()?.hasAttribute(SELECTORS.playerOpenAttr);
+const isImmersive = () => document.documentElement.hasAttribute('data-feathertune-immersive');
+const visConditions = () =>
   on('visualizer') &&
-  !!nodes &&
   !ad &&
   !!video &&
   !video.paused &&
   playerOpen() &&
+  !isImmersive() &&
   document.visibilityState === 'visible' &&
   document.hasFocus() &&
   !feathertune.covered;
+const visWanted = () => !!nodes && visConditions();
+
+// Only create the Web Audio graph (and its real-time rendering thread) when an effect, analysis,
+// crossfade, silence skip or visible visualizer actually requires audio processing right now.
+const needsGraph = () => {
+  if (!data) return false;
+  if (on('crossfade') || on('track_analysis') || on('skip_silence')) return true;
+  if (eqGains().some((g) => g !== 0)) return true;
+  if (compressor()) return true;
+  if (on('sound_effects') && Array.isArray(data.effects) && data.effects.length > 0) return true;
+  if (visConditions()) return true;
+  return false;
+};
+const ensureGraph = (v = video) => {
+  if (off || !v) return false;
+  if (!ctx) {
+    if (!needsGraph()) return false;
+    createGraph(v);
+  } else {
+    if (!sources.has(v)) createGraph(v);
+    ensureWorklet();
+  }
+  return !!nodes;
+};
+
+const visResize = new ResizeObserver((entries) => {
+  const r = entries[0]?.contentRect;
+  if (r) {
+    vis.w = r.width;
+    vis.h = r.height;
+  }
+});
+
+const ensureVisBins = (sampleRate, fftSize) => {
+  const key = `${sampleRate}:${fftSize}`;
+  if (vis.binKey === key && vis.bins) return vis.bins;
+  const bin = sampleRate / fftSize;
+  const out = new Uint16Array(VIS_BARS * 2);
+  for (let i = 0; i < VIS_BARS; i++) {
+    const lo = Math.max(1, Math.floor((40 * Math.pow(400, i / VIS_BARS)) / bin));
+    const hi = Math.max(lo + 1, Math.floor((40 * Math.pow(400, (i + 1) / VIS_BARS)) / bin));
+    out[i * 2] = lo;
+    out[i * 2 + 1] = hi;
+  }
+  vis.binKey = key;
+  vis.bins = out;
+  return out;
+};
 
 const visCanvas = () => {
   const box = document.querySelector(SELECTORS.artwork);
@@ -1821,6 +1890,7 @@ const visCanvas = () => {
     vis.canvas.className = 'feathertune-visualizer';
     vis.canvas.setAttribute('aria-hidden', 'true');
     vis.g = vis.canvas.getContext('2d');
+    visResize.observe(vis.canvas);
   }
   if (vis.canvas.parentElement !== box) box.append(vis.canvas);
   return vis.canvas;
@@ -1831,11 +1901,14 @@ const visColor = () => {
 };
 
 const visUpdate = () => {
+  if (!nodes && visConditions()) ensureGraph(video);
   const want = visWanted();
   if (want && !vis.raf && visCanvas()) {
     useAnalyser('visualizer', true);
     visColor();
     vis.canvas.hidden = false;
+    vis.w = vis.canvas.clientWidth;
+    vis.h = vis.canvas.clientHeight;
     vis.raf = requestAnimationFrame(visFrame);
   } else if (!want) {
     if (vis.raf) {
@@ -1844,7 +1917,13 @@ const visUpdate = () => {
     }
     useAnalyser('visualizer', false);
   }
-  if (vis.canvas && (ad || !on('visualizer') || !playerOpen())) vis.canvas.hidden = true;
+  if (
+    vis.canvas &&
+    (ad || !on('visualizer') || !playerOpen() || isImmersive() || feathertune.covered || document.hidden)
+  ) {
+    vis.canvas.hidden = true;
+    if (vis.canvas.width || vis.canvas.height) vis.canvas.width = vis.canvas.height = 0;
+  }
 };
 
 const visFrame = () => {
@@ -1857,8 +1936,12 @@ const visFrame = () => {
   }
   const c = vis.canvas;
   const dpr = window.devicePixelRatio || 1;
-  const w = Math.round(c.clientWidth * dpr);
-  const h = Math.round(c.clientHeight * dpr);
+  const w = Math.round(vis.w * dpr);
+  const h = Math.round(vis.h * dpr);
+  if (!w || !h) {
+    vis.raf = requestAnimationFrame(visFrame);
+    return;
+  }
   if (c.width !== w || c.height !== h) {
     c.width = w;
     c.height = h;
@@ -1881,16 +1964,20 @@ const visFrame = () => {
     g.stroke();
   } else {
     a.getByteFrequencyData(vis.bytes);
-    // Log-spaced bands from ~40 Hz to ~16 kHz.
-    const bin = ctx.sampleRate / a.fftSize;
+    // Log-spaced bands from ~40 Hz to ~16 kHz (precomputed per sampleRate/fftSize).
+    const bins = ensureVisBins(ctx.sampleRate, a.fftSize);
     const gap = 2 * dpr;
     const bw = (w - gap * (VIS_BARS - 1)) / VIS_BARS;
     g.globalAlpha = 0.85;
+    const len = vis.bytes.length;
     for (let i = 0; i < VIS_BARS; i++) {
-      const lo = Math.max(1, Math.floor((40 * Math.pow(400, i / VIS_BARS)) / bin));
-      const hi = Math.max(lo + 1, Math.floor((40 * Math.pow(400, (i + 1) / VIS_BARS)) / bin));
+      const lo = bins[i * 2];
+      const hi = bins[i * 2 + 1];
       let peak = 0;
-      for (let k = lo; k < hi && k < vis.bytes.length; k++) peak = Math.max(peak, vis.bytes[k]);
+      for (let k = lo; k < hi && k < len; k++) {
+        const b = vis.bytes[k];
+        if (b > peak) peak = b;
+      }
       const bh = Math.max(dpr, (peak / 255) * h);
       g.fillRect(i * (bw + gap), h - bh, bw, bh);
     }
@@ -1902,31 +1989,47 @@ const visFrame = () => {
 let layoutWatched = null;
 const layoutObserver = new MutationObserver(() => visUpdate());
 const watchLayout = () => {
-  const layout = document.querySelector(SELECTORS.layout);
+  const layout = getLayout();
   if (!layout || layout === layoutWatched) return;
   layoutObserver.disconnect();
   layoutObserver.observe(layout, { attributes: true, attributeFilter: [SELECTORS.playerOpenAttr] });
   layoutWatched = layout;
 };
+const watchHtmlOverlays = () => {
+  const root = document.documentElement;
+  if (!root) {
+    document.addEventListener('DOMContentLoaded', watchHtmlOverlays, { once: true });
+    return;
+  }
+  new MutationObserver(() => visUpdate()).observe(root, {
+    attributes: true,
+    attributeFilter: ['data-feathertune-immersive', 'data-feathertune-stage'],
+  });
+};
+watchHtmlOverlays();
 document.addEventListener('visibilitychange', visUpdate);
 window.addEventListener('focus', visUpdate);
 window.addEventListener('blur', visUpdate);
+
+feathertune.onGc?.(() => {
+  if (!vis.raf) {
+    vis.bytes = null;
+    if (vis.canvas && (vis.canvas.width || vis.canvas.height)) vis.canvas.width = vis.canvas.height = 0;
+  }
+});
 
 // --- media events ---
 
 const onMedia = (e) => {
   const v = e.target;
   if (!(v instanceof HTMLVideoElement) || !v.closest(SELECTORS.player)) return;
-  watchPlayer();
-  if (off) return;
-  if (e.type === 'play' && anyOn()) {
-    video = v;
-    createGraph(v);
-  }
-  if (!ctx || !sources.has(v)) return;
   video = v;
+  watchPlayer();
   watchLayout();
+  if (off) return;
+  if (e.type === 'play' || e.type === 'playing') ensureGraph(v);
   if (e.type === 'play' || e.type === 'pause' || e.type === 'playing') visUpdate();
+  if (!ctx || !sources.has(v)) return;
   switch (e.type) {
     case 'play':
       clearTimeout(suspendTimer);
@@ -1991,15 +2094,20 @@ feathertune.audio = Object.freeze({
       if (armed || held) cancelFade();
       fade = null;
     }
-    // In place: the transition voice reads `fade`, and a command in this same call needs it.
-    if (!armed) fade = nodes && video ? planFade(video) : null;
-    // Settings arrived after the first play: start now on the playing element.
-    const playing = [...document.querySelectorAll('video')].find((v) => !v.paused);
-    if (!ctx && playing && anyOn()) {
+    // Settings arrived after the first play, or an effect was turned on mid-song: attach lazily if needed.
+    const playing =
+      (video?.isConnected && !video.paused ? video : null) ??
+      [...document.querySelectorAll('video')].find((v) => !v.paused);
+    if (playing) {
       video = playing;
       watchPlayer();
-      createGraph(playing);
+      watchLayout();
+      ensureGraph(playing);
+    } else if (ctx) {
+      ensureWorklet();
     }
+    // In place: the transition voice reads `fade`, and a command in this same call needs it.
+    if (!armed) fade = nodes && video ? planFade(video) : null;
     apply();
     runCommand(d?.command);
     renderButtons();
@@ -2009,7 +2117,16 @@ feathertune.audio = Object.freeze({
   // analyser connected and gives the input's level now (dBFS), `level(false)` lets it go (also called when
   // the stage stops covering the page, so the visualizer, stopped under it, starts again). Null without a graph.
   level: (wanted) => {
-    if (!nodes || off) return null;
+    if (off) return null;
+    if (wanted && !nodes) {
+      const v = video?.isConnected ? video : feathertune.dom?.video?.() ?? document.querySelector('video');
+      if (v) {
+        video = v;
+        watchPlayer();
+        createGraph(v);
+      }
+    }
+    if (!nodes) return null;
     useAnalyser('stage', !!wanted);
     if (!wanted) visUpdate();
     return wanted ? level() : null;

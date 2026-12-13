@@ -16,12 +16,13 @@ const SELECTORS = {
 let handled = null;
 let observer = null;
 
+const getPlayer = () => feathertune.dom?.player?.() ?? document.querySelector(SELECTORS.player);
 const adShowing = (player) => player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting');
 const trackId = (player) =>
   player.getVideoData?.()?.video_id || new URLSearchParams(location.search).get('v');
 
 const act = () => {
-  const player = document.querySelector(SELECTORS.player);
+  const player = getPlayer();
   if (!player || adShowing(player)) return;
   const id = trackId(player);
   if (!id || id === handled) return;
@@ -51,7 +52,7 @@ const watch = () => {
 
 const onMedia = (e) => {
   if (!(e.target instanceof HTMLVideoElement)) return;
-  if (!document.querySelector(SELECTORS.player)) {
+  if (!getPlayer()) {
     observer?.disconnect();
     observer = null;
     return;
@@ -70,7 +71,7 @@ document.addEventListener(
   'click',
   (e) => {
     if (!e.isTrusted || !e.target.closest?.(SELECTORS.videoButton)) return;
-    const player = document.querySelector(SELECTORS.player);
+    const player = getPlayer();
     if (player) handled = trackId(player);
   },
   true,

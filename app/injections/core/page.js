@@ -18,6 +18,32 @@
 // The player's duration can be wrong too, under or over the track's (30 s, 50 s, 274 s, then 312 s for
 // a 295 s track): the playing queue entry's own length (`queueLength`, read with the queue in `where`)
 // wins when the two are far apart for the same video.
+let cachedPlayer = null;
+let cachedPlayerBar = null;
+let video = null;
+const getPlayer = () => (cachedPlayer?.isConnected ? cachedPlayer : (cachedPlayer = document.querySelector('#movie_player')));
+const getPlayerBar = () =>
+  cachedPlayerBar?.isConnected ? cachedPlayerBar : (cachedPlayerBar = document.querySelector('ytmusic-player-bar'));
+const getVideo = () => (video?.isConnected ? video : (video = document.querySelector('video')));
+feathertune.dom = Object.freeze({ player: getPlayer, playerBar: getPlayerBar, video: getVideo });
+
+const gcHooks = [];
+feathertune.onGc = (f) => {
+  if (typeof f === 'function') gcHooks.push(f);
+};
+feathertune.gc = () => {
+  try {
+    performance.clearResourceTimings?.();
+    performance.clearMarks?.();
+    performance.clearMeasures?.();
+  } catch {}
+  for (const f of gcHooks) {
+    try {
+      f();
+    } catch {}
+  }
+};
+
 let queueLength = { id: null, secs: 0 };
 const trusted = (secs, id) =>
   secs > 0 && queueLength.id === id && queueLength.secs > 0 && Math.abs(secs - queueLength.secs) > 3 ? queueLength.secs : secs;
@@ -27,7 +53,7 @@ let trackOffset = 0;
 const SEEK_SETTLE_MS = 600;
 let seekAt = -Infinity;
 let seekId = null;
-const playerId = () => document.querySelector('#movie_player')?.getVideoData?.()?.video_id ?? null;
+const playerId = () => getPlayer()?.getVideoData?.()?.video_id ?? null;
 const markSeek = () => {
   seekAt = performance.now();
   try {
@@ -45,7 +71,7 @@ for (const type of ['seeking', 'seeked']) {
 }
 const offsetOf = (video) => {
   try {
-    const t = document.querySelector('#movie_player')?.getCurrentTime?.();
+    const t = getPlayer()?.getCurrentTime?.();
     if (Number.isFinite(t) && Number.isFinite(video.currentTime)) {
       const o = Math.max(0, video.currentTime - t);
       if (Math.abs(o - trackOffset) > 1) {
@@ -64,7 +90,7 @@ feathertune.clock = Object.freeze({
   // video's (no queue appended after it).
   duration: (video) => {
     try {
-      const p = document.querySelector('#movie_player');
+      const p = getPlayer();
       const id = p?.getVideoData?.()?.video_id;
       const d = p?.getDuration?.();
       if (Number.isFinite(d) && d > 0) return trusted(d, id);
@@ -104,8 +130,8 @@ let lastKey = '';
 let lastSent = 0;
 let lastQueue = '';
 let lastWhere = '';
+let lastTrackId = null;
 let lastAd = false;
-let video = null;
 
 const cleanText = (s, max) =>
   String(s || '')
@@ -114,10 +140,10 @@ const cleanText = (s, max) =>
     .slice(0, max);
 
 const adShowing = () => {
-  const p = document.querySelector(SELECTORS.player);
+  const p = getPlayer();
   if (p && (p.classList.contains('ad-showing') || p.classList.contains('ad-interrupting'))) return true;
   try {
-    return document.querySelector(SELECTORS.playerBar)?.getState?.()?.player?.adPlaying === true;
+    return getPlayerBar()?.getState?.()?.player?.adPlaying === true;
   } catch {
     return false;
   }
@@ -127,7 +153,7 @@ const adShowing = () => {
 const volumeOf = (video) => {
   let p = null;
   try {
-    p = document.querySelector(SELECTORS.player);
+    p = getPlayer();
   } catch {}
   const v = p?.getVolume?.();
   const volume = Number.isFinite(v) ? v : video.volume * 100;
@@ -139,7 +165,7 @@ const volumeOf = (video) => {
 const videoId = () => {
   let id = null;
   try {
-    id = document.querySelector(SELECTORS.player)?.getVideoData?.()?.video_id;
+    id = getPlayer()?.getVideoData?.()?.video_id;
   } catch {}
   if (typeof id === 'string' && /^[A-Za-z0-9_-]{11}$/.test(id)) return id;
   const fromUrl = new URLSearchParams(location.search).get('v');
@@ -151,7 +177,7 @@ const videoId = () => {
 // (the site changed) the <video>'s is all there is.
 const lengthOf = (video) => {
   try {
-    const p = document.querySelector(SELECTORS.player);
+    const p = getPlayer();
     if (typeof p?.getDuration === 'function') {
       const d = p.getDuration();
       return Number.isFinite(d) && d > 0 ? d : 0;
@@ -206,7 +232,7 @@ const item = (entry) => {
 const playlistId = () => {
   let id = null;
   try {
-    id = document.querySelector(SELECTORS.player)?.getPlaylistId?.();
+    id = getPlayer()?.getPlaylistId?.();
   } catch {}
   return typeof id === 'string' && id ? id : new URLSearchParams(location.search).get('list');
 };
@@ -217,7 +243,7 @@ const where = () => {
   const out = { list: list && /^[A-Za-z0-9_-]{1,64}$/.test(list) ? list : null, next: null, queue: [], current: null };
   let q = null;
   try {
-    q = document.querySelector(SELECTORS.playerBar)?.getState?.()?.queue;
+    q = getPlayerBar()?.getState?.()?.queue;
   } catch {}
   if (!q || !Array.isArray(q.items)) return out;
   const items = q.items.map(item);
@@ -258,6 +284,12 @@ const send = (video, force, queueChanged = false) => {
   s.duration = Math.round(trusted(s.duration, s.id) * 10) / 10;
   const whereKey = [w.list, w.next?.id, w.current].join('\u0000');
   if (key === lastKey && !due && whereKey === lastWhere && w.queue.map((x) => x.id).join(',') === lastQueue) return;
+  if (s.id && s.id !== lastTrackId) {
+    lastTrackId = s.id;
+    try {
+      performance.clearResourceTimings?.();
+    } catch {}
+  }
   lastKey = key;
   lastWhere = whereKey;
   lastSent = now;
@@ -362,7 +394,7 @@ const adObserver = new MutationObserver(() => {
 });
 let watchedPlayer = null;
 const watchPlayer = () => {
-  const player = document.querySelector(SELECTORS.player);
+  const player = getPlayer();
   if (!player || player === watchedPlayer) return;
   adObserver.disconnect();
   adObserver.observe(player, { attributes: true, attributeFilter: ['class'] });

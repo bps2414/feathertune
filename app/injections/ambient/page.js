@@ -24,7 +24,7 @@ const stack = (className) => {
   const layers = [document.createElement('div'), document.createElement('div')];
   for (const layer of layers) layer.className = 'ft-layer';
   el.append(...layers);
-  return { el, layers, front: 0 };
+  return { el, layers, front: 0, clearTimer: 0 };
 };
 const background = stack('ft-bg');
 const halo = stack('ft-halo');
@@ -34,30 +34,50 @@ wrap.append(background.el, scrim, halo.el);
 let shown = null;
 let field = null; // the background from Rust
 let glow = null; // the halo's picture from Rust
+let lastRawCover = null;
+let lastParsedCover = null;
 
 const cover = () => {
   const art = navigator.mediaSession?.metadata?.artwork;
   const src = art?.length ? art[art.length - 1].src : null;
+  if (src === lastRawCover) return lastParsedCover;
+  lastRawCover = src;
   try {
     const url = new URL(src);
     const ok = url.protocol === 'https:' && HOSTS.some((h) => url.hostname === h || url.hostname.endsWith('.' + h));
-    return ok ? url.href : null;
+    lastParsedCover = ok ? url.href : null;
   } catch {
-    return null;
+    lastParsedCover = null;
   }
+  return lastParsedCover;
+};
+
+const clearLayer = (layer) => {
+  layer.classList.remove('ft-show');
+  layer.style.backgroundImage = '';
 };
 
 const show = (s, href) => {
+  clearTimeout(s.clearTimer);
+  const prev = s.layers[s.front];
   const next = s.layers[1 - s.front];
   next.style.backgroundImage = `url(${JSON.stringify(href)})`;
   next.classList.add('ft-show');
-  s.layers[s.front].classList.remove('ft-show');
+  prev.classList.remove('ft-show');
   s.front = 1 - s.front;
+  // Release the faded-out layer's decoded bitmap once its 0.8 s transition ends.
+  s.clearTimer = setTimeout(() => {
+    s.clearTimer = 0;
+    if (!prev.classList.contains('ft-show')) prev.style.backgroundImage = '';
+  }, 1000);
 };
+
+let playerEl = null;
+const getPlayerEl = () => (playerEl?.isConnected ? playerEl : (playerEl = document.querySelector('ytmusic-player#player')));
 
 // The halo follows the picture on the player page and is off wherever there is none.
 const place = () => {
-  const r = document.querySelector('ytmusic-player#player')?.getBoundingClientRect();
+  const r = getPlayerEl()?.getBoundingClientRect();
   const on = !!r && r.width > 40 && r.height > 40 && !!shown;
   halo.el.classList.toggle('ft-on', on);
   if (!on) return;
@@ -83,8 +103,13 @@ const update = () => {
 
 // The background follows Rust's field and the halo Rust's glow (none: only the dark base shows).
 const paintOne = (s, picture) => {
-  if (picture) show(s, picture);
-  else for (const layer of s.layers) layer.classList.remove('ft-show');
+  if (picture) {
+    show(s, picture);
+  } else {
+    clearTimeout(s.clearTimer);
+    s.clearTimer = 0;
+    for (const layer of s.layers) clearLayer(layer);
+  }
 };
 const paint = () => {
   paintOne(background, field);
@@ -99,7 +124,7 @@ const motion = () => {
 let watched = null;
 const resizes = new ResizeObserver(place);
 const watch = () => {
-  const player = document.querySelector('ytmusic-player#player');
+  const player = getPlayerEl();
   if (player && player !== watched) {
     resizes.disconnect();
     resizes.observe(player);
@@ -135,6 +160,13 @@ window.addEventListener('focus', motion);
 window.addEventListener('blur', motion);
 motion();
 
+feathertune.onGc?.(() => {
+  for (const s of [background, halo]) {
+    const inactive = s.layers[1 - s.front];
+    if (!inactive.classList.contains('ft-show')) inactive.style.backgroundImage = '';
+  }
+});
+
 feathertune.ambient = Object.freeze({
   set(data) {
     const next = data?.off === true;
@@ -154,6 +186,11 @@ feathertune.ambient = Object.freeze({
     if (off) {
       resizes.disconnect();
       watched = null;
+      for (const s of [background, halo]) {
+        clearTimeout(s.clearTimer);
+        s.clearTimer = 0;
+        for (const layer of s.layers) clearLayer(layer);
+      }
       wrap.remove();
       document.documentElement.removeAttribute('data-feathertune-ambient');
       shown = null;

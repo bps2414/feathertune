@@ -35,6 +35,7 @@ mod injections;
 mod lastfm;
 mod lyric_view;
 mod lyrics;
+mod memory;
 mod miniplayer;
 mod mixes;
 mod mp4;
@@ -77,12 +78,14 @@ use crate::i18n::t;
 
 const START_URL: &str = "https://music.youtube.com";
 // wry's defaults (dropped once we pass our own args), Chromium's media keys and flyout entry (ours
-// is in smtc.rs). Keep every feature in this single --disable-features: Chromium only honors the
-// last one. Features that the measured experiments kept go here (MediaRouter, DialMediaRouteProvider:
-// no Cast discovery); the ones still being measured come from `[browser] disable_features` in
-// config.toml (see `browser_args`). DeviceBoundSessions, PersistDeviceBoundSessions: with them on,
-// Google binds the sign-in to a short-lived cookie (`__Secure-*PSIDRTS`, 10 min; the profile held
-// a `gapsts_session`) and a start opened signed out; off, it should keep the plain cookies.
+// is in smtc.rs), and unused Edge/Chromium subsystems that consume memory or background CPU without
+// affecting playback, sign-in, GPU rendering or ads. Keep every disabled feature in this single
+// --disable-features: Chromium only honors the last one. DeviceBoundSessions /
+// PersistDeviceBoundSessions: with them on, Google binds the sign-in to a short-lived cookie and
+// restarts signed out; off keeps plain cookies. Do not add --enable-features, --disable-sync or
+// --disable-default-apps: with any of them the WebView2 browser process starts outside this
+// process's tree (its parent is explorer.exe), which hides it from measure.ps1. Keep
+// WebRtcHideLocalIpsWithMdns on: off, WebRTC shows the page the local IP addresses.
 const DISABLED_FEATURES: &[&str] = &[
     "msWebOOUI",
     "msPdfOOUI",
@@ -92,6 +95,20 @@ const DISABLED_FEATURES: &[&str] = &[
     "DialMediaRouteProvider",
     "DeviceBoundSessions",
     "PersistDeviceBoundSessions",
+    "Translate",
+    "BackForwardCache",
+    "AutofillServerCommunication",
+    "GlobalMediaControls",
+    "LiveCaption",
+    "SpeechRecognition",
+    "InterestFeedContentSuggestions",
+    "MediaFeeds",
+    "PreloadMediaEngagementData",
+    "msEdgeDesignerUI",
+    "msEdgeHubAppDesigner",
+    "msUseSpellCheckCorrectionsCard",
+    "msFloatyMode",
+    "msAbydos",
 ];
 
 const BAR_PROBE: &str = "(() => { const b = document.querySelector('ytmusic-player-bar'); \
@@ -213,7 +230,6 @@ fn main() {
             if !launcher {
                 std::thread::spawn(move || updater::cleanup(&root));
             }
-            wasm::start(app.handle());
             let window = WindowBuilder::new(app, "main")
                 .title("feathertune")
                 .inner_size(1280.0, 800.0)
@@ -233,10 +249,13 @@ fn main() {
             }
             let site = window.add_child(
                 site
-                    // A page that (re)loaded lost the data Rust gave its modules; give it again.
-                    .on_page_load(|site, payload| {
-                        if payload.event() == tauri::webview::PageLoadEvent::Finished {
-                            injections::resend(&site);
+                    // A page that (re)loaded lost the data Rust gave its modules; give it again once ready.
+                    .on_page_load(|site, payload| match payload.event() {
+                        tauri::webview::PageLoadEvent::Started => injections::mark_loading(),
+                        tauri::webview::PageLoadEvent::Finished => {
+                            if payload.url().host_str() == Some("music.youtube.com") {
+                                injections::ensure_ready(&site);
+                            }
                             splash::page_loaded(site.app_handle());
                         }
                     })
@@ -251,6 +270,7 @@ fn main() {
                 LogicalPosition::new(0.0, top),
                 LogicalSize::new(size.width, (size.height - top).max(0.0)),
             )?;
+            configure_site_webview(&site);
             titlebar::install(app.handle(), &window, &site)?;
             if app.state::<settings::Live>().plugin("taskbar_controls") {
                 taskbar::install(app.handle(), &window);
@@ -262,6 +282,7 @@ fn main() {
             if live.plugin("tracker_filter") {
                 privacy::install(&site, &profile, measure);
             }
+            wasm::start(app.handle());
             shortcuts::register(app.handle());
             notify::start(app.handle());
             if live.plugin("discord") {
@@ -290,7 +311,10 @@ fn main() {
             }
             if live.plugin("immersive_lyrics") {
                 lyrics::push_immersive(app.handle());
-                injections::send(app.handle(), "immersiveFont", &stage::theme_fonts());
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    injections::send(&handle, "immersiveFont", &stage::theme_fonts());
+                });
             }
             if page_lyrics && !live.get().lyrics.font.is_empty() {
                 let handle = app.handle().clone();
@@ -338,14 +362,53 @@ fn main() {
         .expect("failed to run feathertune");
 }
 
-/// The WebView2 command line: the single --disable-features plus autoplay.
+/// Tightens the site WebView2's settings, captures its browser process ID for tray memory trims,
+/// and flushes deferred module state / starts splash probing on `DOMContentLoaded` rather than
+/// waiting for every thumbnail and subresource in `load`.
+fn configure_site_webview(site: &Webview) {
+    use webview2_com::DOMContentLoadedEventHandler;
+    use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2_2, ICoreWebView2Settings6};
+    use windows_core::Interface;
+
+    let app = site.app_handle().clone();
+    let _ = site.with_webview(move |wv| unsafe {
+        let Ok(core) = wv.controller().CoreWebView2() else { return };
+        let mut pid = 0u32;
+        if core.BrowserProcessId(&mut pid).is_ok() {
+            memory::set_browser_pid(pid);
+        }
+        if let Ok(settings) = core.Settings() {
+            let _ = settings.SetIsStatusBarEnabled(false);
+            let _ = settings.SetAreHostObjectsAllowed(false);
+            if let Ok(s6) = settings.cast::<ICoreWebView2Settings6>() {
+                let _ = s6.SetIsSwipeNavigationEnabled(false);
+            }
+        }
+        if let Ok(w2) = core.cast::<ICoreWebView2_2>() {
+            let handler = DOMContentLoadedEventHandler::create(Box::new(move |_, _| {
+                if let Some(site) = app.get_webview("site") {
+                    if site.url().is_ok_and(|u| u.host_str() == Some("music.youtube.com")) {
+                        injections::ensure_ready(&site);
+                    }
+                    splash::page_loaded(&app);
+                }
+                Ok(())
+            }));
+            let mut token = 0;
+            let _ = w2.add_DOMContentLoaded(&handler, &mut token);
+        }
+    });
+}
+
+/// The WebView2 command line: the single --disable-features, a 64 MB disk cache and autoplay.
 fn browser_args(settings: &settings::Browser) -> String {
     let features: Vec<&str> = DISABLED_FEATURES.iter().copied().chain(settings.disabled_features()).collect();
     // Animations follow their plugin switches, not Windows' animation effects (which the page would
     // otherwise see as prefers-reduced-motion).
     format!(
-        "--disable-features={} --autoplay-policy=no-user-gesture-required --force-prefers-no-reduced-motion",
-        features.join(",")
+        "--disable-features={} --disk-cache-size=67108864 \
+         --autoplay-policy=no-user-gesture-required --force-prefers-no-reduced-motion",
+        features.join(","),
     )
 }
 
@@ -666,6 +729,8 @@ pub(crate) fn set_hidden(app: &AppHandle, hidden: bool) {
         let _ = site.eval("document.fullscreenElement && document.exitFullscreen()");
         let _ = window.hide();
         injections::set_hidden(app, true);
+        ambient::set_hidden(app, true);
+        memory::set_hidden(app, true);
     }
     let _ = site.with_webview(move |wv| unsafe {
         let controller = wv.controller();
@@ -707,7 +772,9 @@ pub(crate) fn set_hidden(app: &AppHandle, hidden: bool) {
             let _ = window.maximize();
         }
         let _ = window.set_focus();
+        memory::set_hidden(app, false);
         injections::set_hidden(app, false);
+        ambient::set_hidden(app, false);
     }
     println!("{} memory {}", if hidden { "hidden," } else { "shown," }, if hidden { "Low" } else { "Normal" });
 }

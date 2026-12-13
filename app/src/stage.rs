@@ -111,24 +111,29 @@ pub fn bundled_font(family: &str, style: &str) -> Option<&'static [u8]> {
 /// The display fonts of the immersive lyrics' themes (`immersiveFont`): the stage's serif and poster ones,
 /// under names of their own, since the stage takes its faces away when its switch goes off.
 pub fn theme_fonts() -> Value {
-    let fonts: Vec<Value> = FONTS
-        .iter()
-        .filter_map(|f| {
-            let family = match f.family {
-                "ft-serif" => "ft-imm-serif",
-                "ft-poster" => "ft-imm-poster",
-                _ => return None,
-            };
-            Some(json!({
-                "family": family,
-                "style": f.style,
-                "weight": f.weight,
-                "stretch": f.stretch,
-                "data": base64::engine::general_purpose::STANDARD.encode(f.bytes),
-            }))
+    static CACHED: OnceLock<Value> = OnceLock::new();
+    CACHED
+        .get_or_init(|| {
+            let fonts: Vec<Value> = FONTS
+                .iter()
+                .filter_map(|f| {
+                    let family = match f.family {
+                        "ft-serif" => "ft-imm-serif",
+                        "ft-poster" => "ft-imm-poster",
+                        _ => return None,
+                    };
+                    Some(json!({
+                        "family": family,
+                        "style": f.style,
+                        "weight": f.weight,
+                        "stretch": f.stretch,
+                        "data": base64::engine::general_purpose::STANDARD.encode(f.bytes),
+                    }))
+                })
+                .collect();
+            json!({ "fonts": fonts })
         })
-        .collect();
-    json!({ "fonts": fonts })
+        .clone()
 }
 
 /// Stage backdrop texture parameters (128×128 clamped Gaussian blur: smooth on 4K, ~8 KB PNG).
@@ -1069,6 +1074,8 @@ fn build_stage_art(url: &str) -> Result<(String, String), String> {
     Ok((backdrop, halo))
 }
 
+static ART_WAKE: OnceLock<tokio::sync::Notify> = OnceLock::new();
+
 pub fn start(app: &AppHandle) {
     let _ = APP.set(app.clone());
     if !app.state::<Live>().plugin("stage") {
@@ -1077,18 +1084,51 @@ pub fn start(app: &AppHandle) {
     LOADED.store(true, Ordering::Relaxed);
     AVAILABLE.store(true, Ordering::Relaxed);
 
-    // Track metadata & script refreshes.
+    // Track metadata, queue & script refreshes on one worker thread.
     let mut rx = app.state::<Player>().subscribe();
+    let mut queue_rx = app.state::<Player>().subscribe_queue();
     std::thread::spawn(move || {
         let mut last_meta: Option<(Option<String>, String, Option<String>, i64)> = None;
         loop {
-            match rx.blocking_recv() {
-                Ok(Event::Track(s)) => {
+            enum Msg {
+                Player(Event),
+                Queue,
+                Closed,
+            }
+            let msg = tauri::async_runtime::block_on(async {
+                use std::future::poll_fn;
+                use std::pin::pin;
+                use std::task::Poll;
+                loop {
+                    let mut p_fut = pin!(rx.recv());
+                    let mut q_fut = pin!(queue_rx.recv());
+                    let picked = poll_fn(|cx| {
+                        if let Poll::Ready(res) = p_fut.as_mut().poll(cx) {
+                            return Poll::Ready(Ok(res));
+                        }
+                        if let Poll::Ready(res) = q_fut.as_mut().poll(cx) {
+                            return Poll::Ready(Err(res));
+                        }
+                        Poll::Pending
+                    })
+                    .await;
+                    match picked {
+                        Ok(Ok(ev)) => break Msg::Player(ev),
+                        Ok(Err(RecvError::Lagged(_))) | Err(Err(RecvError::Lagged(_))) => continue,
+                        Ok(Err(RecvError::Closed)) | Err(Err(RecvError::Closed)) => break Msg::Closed,
+                        Err(Ok(_)) => break Msg::Queue,
+                    }
+                }
+            });
+            match msg {
+                Msg::Player(Event::Track(s)) => {
                     last_meta =
                         Some((s.track.id, s.track.album, s.track.artwork, (s.track.duration * 2.0).round() as i64));
-                    refresh();
+                    if is_open() {
+                        refresh();
+                    }
                 }
-                Ok(Event::Progress(s)) => {
+                Msg::Player(Event::Progress(s)) => {
                     let meta = (s.track.id, s.track.album, s.track.artwork, (s.track.duration * 2.0).round() as i64);
                     if last_meta.as_ref() != Some(&meta) {
                         last_meta = Some(meta);
@@ -1097,54 +1137,80 @@ pub fn start(app: &AppHandle) {
                         }
                     }
                 }
-                Ok(_) | Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => break,
+                Msg::Player(_) => {}
+                Msg::Queue => {
+                    if is_open() {
+                        refresh();
+                    }
+                }
+                Msg::Closed => break,
             }
         }
     });
 
-    // Dedicated cover art worker for Stage's smooth Gaussian backdrop and halo.
+    // Dedicated cover art worker for Stage's smooth Gaussian backdrop and halo — builds only while Stage is open.
     let mut art_rx = app.state::<Player>().subscribe();
+    let art_wake = ART_WAKE.get_or_init(tokio::sync::Notify::new);
     std::thread::spawn(move || {
-        let mut last_url: Option<Option<String>> = None;
+        let mut latest_url: Option<Option<String>> = None;
+        let mut built_url: Option<Option<String>> = None;
         loop {
-            match art_rx.blocking_recv() {
-                Ok(event) => {
-                    let wanted = event.state().track.artwork.clone();
-                    if last_url.as_ref() == Some(&wanted) {
-                        continue;
-                    }
-                    last_url = Some(wanted.clone());
-                    let (backdrop, halo) = match wanted.as_deref().map(build_stage_art) {
-                        Some(Ok((b, h))) => (Some(b), Some(h)),
-                        Some(Err(e)) => {
-                            eprintln!("stage: backdrop not built: {e}");
-                            (None, None)
-                        }
-                        None => (None, None),
-                    };
-                    *ART.lock().unwrap_or_else(|e| e.into_inner()) = StageArt { url: wanted, backdrop, halo };
-                    if is_open() {
-                        refresh();
-                    }
-                }
-                Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => break,
+            enum ArtAction {
+                Track(Option<String>),
+                Opened,
+                Closed,
             }
-        }
-    });
-
-    let mut queue_rx = app.state::<Player>().subscribe_queue();
-    std::thread::spawn(move || {
-        loop {
-            match queue_rx.blocking_recv() {
-                Ok(_) => {
-                    if is_open() {
-                        refresh();
+            let action = tauri::async_runtime::block_on(async {
+                use std::future::poll_fn;
+                use std::pin::pin;
+                use std::task::Poll;
+                loop {
+                    let mut recv = pin!(art_rx.recv());
+                    let mut wake = pin!(art_wake.notified());
+                    let picked = poll_fn(|cx| {
+                        if let Poll::Ready(res) = recv.as_mut().poll(cx) {
+                            return Poll::Ready(Some(res));
+                        }
+                        if wake.as_mut().poll(cx).is_ready() {
+                            return Poll::Ready(None);
+                        }
+                        Poll::Pending
+                    })
+                    .await;
+                    match picked {
+                        Some(Ok(event)) => break ArtAction::Track(event.state().track.artwork.clone()),
+                        Some(Err(RecvError::Lagged(_))) => continue,
+                        Some(Err(RecvError::Closed)) => break ArtAction::Closed,
+                        None => break ArtAction::Opened,
                     }
                 }
-                Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => break,
+            });
+            match action {
+                ArtAction::Track(wanted) => {
+                    latest_url = Some(wanted);
+                }
+                ArtAction::Opened => {
+                    // Force rebuild if ART was cleared on close.
+                    built_url = None;
+                }
+                ArtAction::Closed => break,
+            }
+            if !is_open() || latest_url == built_url {
+                continue;
+            }
+            let Some(wanted) = latest_url.clone() else { continue };
+            built_url = Some(wanted.clone());
+            let (backdrop, halo) = match wanted.as_deref().map(build_stage_art) {
+                Some(Ok((b, h))) => (Some(b), Some(h)),
+                Some(Err(e)) => {
+                    eprintln!("stage: backdrop not built: {e}");
+                    (None, None)
+                }
+                None => (None, None),
+            };
+            *ART.lock().unwrap_or_else(|e| e.into_inner()) = StageArt { url: wanted, backdrop, halo };
+            if is_open() {
+                refresh();
             }
         }
     });
@@ -1183,6 +1249,9 @@ pub fn open(app: &AppHandle) {
         crate::show_main(app);
     }
     crate::diag::log("stage", "open");
+    if let Some(wake) = ART_WAKE.get() {
+        wake.notify_one();
+    }
     if !FONT_SENT.swap(true, Ordering::Relaxed) {
         let fonts: Vec<Value> = FONTS
             .iter()
@@ -1225,6 +1294,7 @@ pub fn close_page(app: &AppHandle) -> bool {
     if !OPEN.swap(false, Ordering::Relaxed) {
         return false;
     }
+    *ART.lock().unwrap_or_else(|e| e.into_inner()) = StageArt::default();
     crate::diag::log("stage", "closed");
     crate::injections::send(app, "stage", &json!({ "open": false }));
     true

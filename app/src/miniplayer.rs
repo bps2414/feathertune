@@ -361,16 +361,20 @@ fn worker(hwnd: isize, data: Arc<Mutex<Data>>, mut rx: Receiver<Event>) {
             post();
         }
         // The timer is created inside the future: it needs the runtime's context.
-        match tauri::async_runtime::block_on(async { tokio::time::timeout(Duration::from_secs(1), rx.recv()).await }) {
-            Ok(Ok(event)) => {
+        let next = if playing {
+            tauri::async_runtime::block_on(async { tokio::time::timeout(Duration::from_secs(1), rx.recv()).await }).ok()
+        } else {
+            Some(tauri::async_runtime::block_on(rx.recv()))
+        };
+        match next {
+            Some(Ok(event)) => {
                 data.lock().unwrap().state = Some(event.state().clone());
                 post();
             }
-            Ok(Err(RecvError::Lagged(_))) => {}
-            Ok(Err(RecvError::Closed)) => break,
+            Some(Err(RecvError::Lagged(_))) => {}
+            Some(Err(RecvError::Closed)) => break,
             // The progress bar moves while playing.
-            Err(_) if playing => post(),
-            Err(_) => {}
+            None => post(),
         }
     }
 }

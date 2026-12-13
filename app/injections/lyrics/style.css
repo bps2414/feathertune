@@ -27,21 +27,16 @@ ytmusic-tab-renderer[data-feathertune-lyrics] {
   will-change: transform;
 }
 
-#feathertune-lyrics .ft-line[data-d],
-#feathertune-lyrics .ft-line.ft-current {
+#feathertune-lyrics .ft-line:is(.ft-current, [data-d='0'], [data-d='1'], [data-d='2']) {
   will-change: transform, opacity;
 }
 
 /* Light effects (`html[data-feathertune-light]`, core/page.js: a PC that cannot keep up, or the setting):
-   fewer layers for the compositor to hold and draw. Only the lines next to the lit one are layers before
-   they light up, and only the lit lines and the two next to the latest keep their glow drawn (the glow,
+   fewer layers for the compositor to hold and draw. Only the lit lines and the immediate neighbors stay
+   promoted, and only the lit lines and the two next to the latest keep their glow drawn (the glow,
    the fades, the glide and the look stay). */
-html[data-feathertune-light] #feathertune-lyrics .ft-line[data-d] {
+html[data-feathertune-light] #feathertune-lyrics .ft-line[data-d='2'] {
   will-change: auto;
-}
-
-html[data-feathertune-light] #feathertune-lyrics .ft-line:is(.ft-current, [data-d='0'], [data-d='1'], [data-d='2']) {
-  will-change: transform, opacity;
 }
 
 html[data-feathertune-light] #feathertune-lyrics .ft-line:not(.ft-current):not([data-d='1'])::before {
@@ -62,6 +57,7 @@ html[data-feathertune-light] #feathertune-lyrics .ft-line:not(.ft-current):not([
   cursor: pointer;
   transform-origin: left center;
   transform: scale(0.94);
+  contain: layout style;
 }
 
 /* A font of the user's (`[lyrics] font`, loaded by page.js), with the site's as the fallback. */
@@ -91,11 +87,11 @@ html[data-feathertune-font] #feathertune-lyrics {
 }
 
 /* The glow of a line being sung: a copy of its text (`data-text`), invisible itself, with the glow as
-   its shadow, behind the text. It is a layer of its own that only fades in and out, so a word lighting
-   up repaints the line's text and not the blur. The lines near the latest one keep it drawn (almost
-   invisible) so it is ready when they light up. */
+   its shadow, behind the text. Only the current line(s) and immediate neighbors (d=0, 1) materialize
+   this pseudo-element so the compositor holds 2-3 blurred glow textures instead of 15+, while lines
+   one step away are already rasterized for hitch-free fade-in and fade-out. */
 #feathertune-lyrics .ft-line::before {
-  content: attr(data-text) / '';
+  content: none;
   position: absolute;
   z-index: -1;
   top: var(--ft-pad, 10px);
@@ -117,7 +113,11 @@ html[data-feathertune-font] #feathertune-lyrics {
 #feathertune-lyrics .ft-line[data-s='3'] { --ft-glow: var(--feathertune-glow-3, var(--feathertune-accent, #fff)); }
 #feathertune-lyrics .ft-line[data-s='4'] { --ft-glow: var(--feathertune-glow-4, var(--feathertune-accent, #fff)); }
 
-#feathertune-lyrics .ft-line[data-d]::before {
+#feathertune-lyrics .ft-line:is(.ft-current, [data-d='0'], [data-d='1'])::before {
+  content: attr(data-text) / '';
+}
+
+#feathertune-lyrics .ft-line:is([data-d='0'], [data-d='1'])::before {
   opacity: 0.01;
 }
 
@@ -259,7 +259,7 @@ html[data-feathertune-font] #feathertune-lyrics {
 }
 
 #feathertune-lyrics .ft-hue::after {
-  content: attr(data-text) / '';
+  content: none;
   position: absolute;
   z-index: -1;
   top: 0;
@@ -272,6 +272,10 @@ html[data-feathertune-font] #feathertune-lyrics {
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.9s ease;
+}
+
+#feathertune-lyrics .ft-line:is(.ft-current, [data-d='0'], [data-d='1']) .ft-hue::after {
+  content: attr(data-text) / '';
 }
 
 #feathertune-lyrics .ft-line.ft-current .ft-hue::after {

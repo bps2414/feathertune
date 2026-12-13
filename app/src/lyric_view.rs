@@ -50,8 +50,8 @@ struct Text {
     hues: Vec<(u32, u32, u32)>,
     /// Made with `lyric_colors` on (a switch makes it again).
     colored: bool,
-    /// The lit copy and the brushes of its colored words.
-    lit: Option<(u32, IDWriteTextLayout, Vec<ID2D1SolidColorBrush>)>,
+    /// The lit copy `(target_generation, applied_sung, layout, colored_word_brushes)`.
+    lit: Option<(u32, u32, IDWriteTextLayout, Vec<ID2D1SolidColorBrush>)>,
 }
 
 /// What is shown: the track, the current line (-1: before the first) and its sung word.
@@ -205,8 +205,11 @@ impl View {
             } else if let Some(shown) = self.shown.as_mut().filter(|s| s.word != word) {
                 shown.word = word;
                 if let (Some(text), Ok(i)) = (shown.current.as_mut(), usize::try_from(index)) {
-                    text.sung = sung_len(&lines[i], word);
-                    text.lit = None;
+                    let next_sung = sung_len(&lines[i], word);
+                    if next_sung < text.sung {
+                        text.lit = None;
+                    }
+                    text.sung = next_sung;
                 }
             } else {
                 changed = false;
@@ -308,10 +311,15 @@ fn paint(c: &gfx::Canvas, s: &mut Shown, style: &Style, motion: Motion) {
             // Dim, then the sung words over it (the rest of the lit copy is drawn transparent).
             c.layout(&text.plain, origin, with_alpha(style.color, 0.5 * alpha));
             if let Some(brush) = style.lit.filter(|_| text.sung > 0) {
-                if text.lit.as_ref().is_none_or(|(g, _, _)| *g != c.generation) {
-                    text.lit = lit(c, text, style.format, brush).map(|(l, hues)| (c.generation, l, hues));
+                if text.lit.as_ref().is_none_or(|(g, applied, _, _)| *g != c.generation || *applied > text.sung) {
+                    text.lit = lit(c, text, style.format, brush).map(|(l, hues)| (c.generation, text.sung, l, hues));
+                } else if let Some((_, applied, layout, hues)) = text.lit.as_mut()
+                    && *applied < text.sung
+                {
+                    apply_lit_range(c, layout, brush, &text.hues, hues, *applied, text.sung);
+                    *applied = text.sung;
                 }
-                if let Some((_, layout, hues)) = &text.lit {
+                if let Some((_, _, layout, hues)) = &text.lit {
                     unsafe {
                         brush.SetColor(&style.color);
                         brush.SetOpacity(alpha);
@@ -352,9 +360,29 @@ fn lit(
 ) -> Option<(IDWriteTextLayout, Vec<ID2D1SolidColorBrush>)> {
     let (width, height) = unsafe { (text.plain.GetMaxWidth(), text.plain.GetMaxHeight()) };
     let layout = gfx::text_layout(&text.text, format, width, height).ok()?;
-    unsafe { layout.SetDrawingEffect(brush, DWRITE_TEXT_RANGE { startPosition: 0, length: text.sung }).ok()? };
     let mut hues = Vec::new();
-    for &(start, len, color) in text.hues.iter().filter(|(start, len, _)| start + len <= text.sung) {
+    apply_lit_range(c, &layout, brush, &text.hues, &mut hues, 0, text.sung);
+    Some((layout, hues))
+}
+
+fn apply_lit_range(
+    c: &gfx::Canvas,
+    layout: &IDWriteTextLayout,
+    brush: &ID2D1SolidColorBrush,
+    hue_ranges: &[(u32, u32, u32)],
+    hues: &mut Vec<ID2D1SolidColorBrush>,
+    from: u32,
+    to: u32,
+) {
+    if to > from {
+        unsafe {
+            let _ = layout.SetDrawingEffect(brush, DWRITE_TEXT_RANGE { startPosition: from, length: to - from });
+        }
+    }
+    for &(start, len, color) in hue_ranges.iter().filter(|(start, len, _)| {
+        let end = start + len;
+        end <= to && end > from
+    }) {
         let mix = |shift: u32| {
             let ch = (color >> shift) & 0xff;
             (ch + (0xff - ch) * 35 / 100) << shift
@@ -366,5 +394,4 @@ fn lit(
             hues.push(hue);
         }
     }
-    Some((layout, hues))
 }

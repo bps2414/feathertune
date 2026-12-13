@@ -369,18 +369,39 @@ fn level(a: &Main) -> serde_json::Value {
     json!({ "volume": a.volume, "muted": a.muted })
 }
 
+static WAKE: std::sync::OnceLock<(std::sync::Mutex<()>, std::sync::Condvar)> = std::sync::OnceLock::new();
+
+/// Wakes the transition-voice worker when `crossfade` is turned on in settings.
+pub fn wake() {
+    if let Some((_, cv)) = WAKE.get() {
+        cv.notify_all();
+    }
+}
+
 pub fn start(app: &AppHandle) {
     if !crate::audio::loaded() {
         return;
     }
     let app = app.clone();
     std::thread::spawn(move || {
+        let pair = WAKE.get_or_init(|| (std::sync::Mutex::new(()), std::sync::Condvar::new()));
         let mut last_fade = None;
         // The last track the voice was tried on: each one gets a single attempt.
         let mut tried: Option<String> = None;
         loop {
-            std::thread::sleep(IDLE);
-            if !app.state::<Live>().plugin("crossfade") {
+            if !app.state::<Live>().plugin("crossfade") || OFF.load(Ordering::Relaxed) {
+                let guard = pair.0.lock().unwrap_or_else(|e| e.into_inner());
+                let _guard = pair.1.wait(guard);
+                continue;
+            }
+            {
+                let guard = pair.0.lock().unwrap_or_else(|e| e.into_inner());
+                let _guard = pair.1.wait_timeout(guard, IDLE);
+            }
+            if !app.state::<Live>().plugin("crossfade") || OFF.load(Ordering::Relaxed) {
+                continue;
+            }
+            if app.state::<crate::player::Player>().current().is_none_or(|s| s.paused) {
                 continue;
             }
             let Some(site) = app.get_webview("site") else { continue };

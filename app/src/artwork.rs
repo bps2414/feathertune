@@ -4,8 +4,10 @@
 //! the same track download it once. Also a soft color field of a cover (`field`) and PNG encoding.
 //! Call these from a worker thread, never from the UI thread.
 
-use std::cell::Cell;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::cell::OnceCell;
+use std::collections::HashMap;
+use std::mem::ManuallyDrop;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
@@ -40,6 +42,15 @@ static LAST: Mutex<Option<Arc<Art>>> = Mutex::new(None);
 /// Cached PNG data URL of `LAST` for lightweight UI previews (settings theme cards), keyed by URL.
 static LAST_DATA_URL: Mutex<Option<(String, String)>> = Mutex::new(None);
 
+type InFlightSlot = Arc<(Mutex<Option<std::result::Result<Arc<Art>, String>>>, Condvar)>;
+/// Deduplicates simultaneous downloads/decodes of the same cover across consumers (`album_color`, `ambient`, etc.).
+static IN_FLIGHT: OnceLock<Mutex<HashMap<String, InFlightSlot>>> = OnceLock::new();
+
+/// Drops transient cached artwork buffers (called when hiding to the tray).
+pub fn trim_cache() {
+    *LAST_DATA_URL.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 /// The last decoded cover as a `data:image/png;base64,...` URL, without doing any network I/O.
 pub fn cached_data_url() -> Option<String> {
     let art = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
@@ -55,22 +66,56 @@ pub fn cached_data_url() -> Option<String> {
     Some(data)
 }
 
-/// The decoded cover of `url`.
+/// The decoded cover of `url`. Concurrent callers for the same URL share one HTTP request and WIC decode.
 pub fn load(url: &str) -> std::result::Result<Arc<Art>, String> {
     // Same check as the page payload: https on one of the site's image hosts, nothing else.
     let url = crate::player::artwork(url).ok_or("not an artwork URL")?;
     if let Some(art) = LAST.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|a| a.url == url) {
         return Ok(art.clone());
     }
-    let mut response = agent().get(&url).call().map_err(|e| e.to_string())?;
+    let map = IN_FLIGHT.get_or_init(|| Mutex::new(HashMap::new()));
+    let (slot, leader) = {
+        let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = guard.get(&url) {
+            (existing.clone(), false)
+        } else {
+            let created: InFlightSlot = Arc::new((Mutex::new(None), Condvar::new()));
+            guard.insert(url.clone(), created.clone());
+            (created, true)
+        }
+    };
+    if !leader {
+        let mut res = slot.0.lock().unwrap_or_else(|e| e.into_inner());
+        while res.is_none() {
+            res = slot.1.wait(res).unwrap_or_else(|e| e.into_inner());
+        }
+        return res.as_ref().expect("set by leader").clone();
+    }
+
+    let result = fetch_and_decode(&url);
+    if let Ok(art) = &result {
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(art.clone());
+    }
+    {
+        let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(&url);
+    }
+    {
+        let mut res = slot.0.lock().unwrap_or_else(|e| e.into_inner());
+        *res = Some(result.clone());
+        slot.1.notify_all();
+    }
+    result
+}
+
+fn fetch_and_decode(url: &str) -> std::result::Result<Arc<Art>, String> {
+    let mut response = agent().get(url).call().map_err(|e| e.to_string())?;
     if response.status() != 200 {
         return Err(format!("HTTP {}", response.status()));
     }
     let bytes = response.body_mut().with_config().limit(MAX_ART_BYTES).read_to_vec().map_err(|e| e.to_string())?;
     let (width, height, pixels) = decode(&bytes).map_err(|e| e.to_string())?;
-    let art = Arc::new(Art { url, width, height, pixels });
-    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(art.clone());
-    Ok(art)
+    Ok(Arc::new(Art { url: url.to_owned(), width, height, pixels }))
 }
 
 fn agent() -> &'static ureq::Agent {
@@ -92,16 +137,28 @@ fn agent() -> &'static ureq::Agent {
     })
 }
 
+/// Per-thread WIC imaging factory, initialized once so repeated decodes/encodes avoid COM churn.
+fn wic_factory() -> Result<IWICImagingFactory> {
+    thread_local! {
+        // Kept alive for the thread's lifetime (like gfx.rs's Direct2D factory) to avoid COM teardown faults.
+        static WIC: OnceCell<ManuallyDrop<IWICImagingFactory>> = const { OnceCell::new() };
+    }
+    WIC.with(|cell| {
+        if let Some(f) = cell.get() {
+            return Ok((**f).clone());
+        }
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            Ok((**cell.get_or_init(|| ManuallyDrop::new(f))).clone())
+        }
+    })
+}
+
 /// Any format WIC knows, scaled to fit `ART_PIXELS` and converted to premultiplied BGRA.
 fn decode(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
-    thread_local! {
-        static COM: Cell<bool> = const { Cell::new(false) };
-    }
-    if !COM.replace(true) {
-        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    }
+    let wic = wic_factory()?;
     unsafe {
-        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let stream = wic.CreateStream()?;
         stream.InitializeFromMemory(bytes)?;
         let decoder = wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
@@ -139,9 +196,8 @@ fn decode(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
 /// blur. Its colors move away from gray by `saturation` and its light is scaled by `brightness`.
 /// Premultiplied BGRA.
 pub fn field(art: &Art, cells: u32, side: u32, saturation: f32, brightness: f32) -> Result<Vec<u8>> {
+    let wic = wic_factory()?;
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let source = wic.CreateBitmapFromMemory(
             art.width,
             art.height,
@@ -181,9 +237,8 @@ pub fn field(art: &Art, cells: u32, side: u32, saturation: f32, brightness: f32)
 /// middle of a side to nothing at the side: a glow of the cover to show large behind it, with no filter
 /// or mask left for the page to run. BGRA with straight alpha (what `png` takes).
 pub fn halo(art: &Art, side: u32, sigma: f32, saturation: f32, brightness: f32, solid: f32) -> Result<Vec<u8>> {
+    let wic = wic_factory()?;
     let small = unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let source = wic.CreateBitmapFromMemory(
             art.width,
             art.height,
@@ -260,9 +315,8 @@ fn halo_pixels(src: &[u8], n: usize, sigma: f32, saturation: f32, brightness: f3
 /// (so there are no 8×8 blocks and no dark frame borders), and applies filmic tonal grading with a ceiling
 /// on brightness so light lyrics always stay readable even on bright white covers. Straight BGRA for `png`.
 pub fn stage_backdrop(art: &Art, side: u32, sigma: f32) -> Result<Vec<u8>> {
+    let wic = wic_factory()?;
     let small = unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let source = wic.CreateBitmapFromMemory(
             art.width,
             art.height,
@@ -363,9 +417,8 @@ fn backdrop_pixels(src: &[u8], n: usize, sigma: f32) -> Vec<u8> {
 
 /// A picture file center-cropped and scaled to exactly `w` × `h`, premultiplied BGRA.
 pub fn cover(bytes: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
+    let wic = wic_factory()?;
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let stream = wic.CreateStream()?;
         stream.InitializeFromMemory(bytes)?;
         let decoder = wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
@@ -503,9 +556,8 @@ pub fn soften(pixels: &[u8], w: usize, radius: usize) -> Vec<u8> {
 
 /// Encodes top-down BGRA pixels (straight alpha) as PNG.
 pub fn png(pixels: &[u8], w: u32, h: u32) -> Result<Vec<u8>> {
+    let wic = wic_factory()?;
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let stream = SHCreateMemStream(None).ok_or_else(|| Error::from_hresult(E_FAIL))?;
         let encoder = wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
         encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;

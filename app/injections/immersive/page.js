@@ -116,34 +116,44 @@ const el = (tag, className, text) => {
   return n;
 };
 
+let cachedLayout = null;
+let cachedPage = null;
+const appLayout = () =>
+  cachedLayout?.isConnected ? cachedLayout : (cachedLayout = document.querySelector('ytmusic-app-layout'));
+const playerBar = () => feathertune.dom?.playerBar?.() ?? document.querySelector('ytmusic-player-bar');
+const playerPage = () =>
+  cachedPage?.isConnected ? cachedPage : (cachedPage = document.querySelector('ytmusic-player-page'));
+
 const adShowing = () => {
   if (feathertune.ad?.showing()) return true;
-  const p = document.querySelector('#movie_player');
+  const p = feathertune.dom?.player?.() ?? document.querySelector('#movie_player');
   if (p && (p.classList.contains('ad-showing') || p.classList.contains('ad-interrupting'))) return true;
   try {
-    return document.querySelector('ytmusic-player-bar')?.getState?.()?.player?.adPlaying === true;
+    return playerBar()?.getState?.()?.player?.adPlaying === true;
   } catch {
     return false;
   }
 };
 
-const playerBar = () => document.querySelector('ytmusic-player-bar');
-const playerPage = () => document.querySelector('ytmusic-player-page');
-const uiState = () => document.querySelector('ytmusic-app-layout')?.getAttribute('player-ui-state') ?? '';
+const uiState = () => appLayout()?.getAttribute('player-ui-state') ?? '';
 const trackLoaded = () => playerOpen() || !['', 'INACTIVE'].includes(uiState());
 const playerOpen = () => {
-  if (uiState() === 'FULLSCREEN') return true;
-  if (document.querySelector('ytmusic-app-layout')?.hasAttribute('player-page-open')) return true;
+  const layout = appLayout();
+  const state = layout?.getAttribute('player-ui-state') ?? '';
+  if (state === 'FULLSCREEN' || state === 'PLAYER_PAGE_OPEN') return true;
+  if (layout?.hasAttribute('player-page-open')) return true;
   const p = playerPage();
   if (!p) return false;
   if (p.hasAttribute('player-page-open')) return true;
+  // When ytmusic-app-layout reports an explicit closed state, avoid forcing a synchronous layout read.
+  if (state) return false;
   const r = p.getBoundingClientRect();
   return r.width > 200 && r.height > 200 && r.top < window.innerHeight - 100 && getComputedStyle(p).visibility !== 'hidden';
 };
 const lyricsTab = () => document.querySelector(`ytmusic-tab-renderer#tab-renderer[page-type="${LYRICS_PAGE}"]`);
 const lyricsTabOpen = () => {
   const t = lyricsTab();
-  return !!t && playerOpen() && t.offsetParent !== null && !t.hidden;
+  return !!t && playerOpen() && !t.hidden && t.offsetParent !== null;
 };
 const lyricsTabButton = () => {
   const tabs = [...(playerPage()?.querySelectorAll('tp-yt-paper-tab') ?? [])];
@@ -160,34 +170,45 @@ const popupOpen = () =>
   [...document.querySelectorAll('ytmusic-popup-container :is(tp-yt-iron-dropdown, tp-yt-paper-dialog)')].some(
     (n) => n.offsetWidth > 0 && n.offsetHeight > 0,
   );
-const media = () => document.querySelector('video');
+const media = () => feathertune.dom?.video?.() ?? document.querySelector('video');
 
-const safeArtUrl = (src) => {
-  if (!src) return '';
+let lastArtRaw = '';
+let lastArtUrls = { cover: '', vinyl: '', mini: '' };
+const sizedArtUrl = (url, size) => {
+  const h = url.hostname;
+  if (['googleusercontent.com', 'ggpht.com'].some((d) => h === d || h.endsWith('.' + d))) {
+    return url.href.replace(/=w\d+-h\d+[^&]*/i, `=w${size}-h${size}-l90-rj`);
+  }
+  return url.href;
+};
+const safeArtUrls = (src) => {
+  if (!src) return { cover: '', vinyl: '', mini: '' };
+  if (src === lastArtRaw) return lastArtUrls;
+  lastArtRaw = src;
   try {
     const u = new URL(src);
     const ok = u.protocol === 'https:' && ART_HOSTS.some((h) => u.hostname === h || u.hostname.endsWith('.' + h));
-    if (!ok) return '';
-    // Request a crisp square cover from Google's image CDN when available.
-    if (u.hostname.endsWith('googleusercontent.com') || u.hostname.endsWith('ggpht.com')) {
-      return u.href.replace(/=w\d+-h\d+[^&]*/i, '=w1200-h1200-l90-rj');
-    }
-    return u.href;
+    lastArtUrls = ok
+      ? {
+          cover: sizedArtUrl(u, 800),
+          vinyl: sizedArtUrl(u, 320),
+          mini: sizedArtUrl(u, 120),
+        }
+      : { cover: '', vinyl: '', mini: '' };
   } catch {
-    return '';
+    lastArtUrls = { cover: '', vinyl: '', mini: '' };
   }
+  return lastArtUrls;
 };
 
 const readTrack = () => {
   const m = navigator.mediaSession?.metadata;
-  let art = '';
-  if (m?.artwork?.length) {
-    art = safeArtUrl(m.artwork[m.artwork.length - 1].src);
-  }
-  if (!art) {
+  let artSrc = m?.artwork?.length ? m.artwork[m.artwork.length - 1].src : '';
+  if (!artSrc) {
     const img = document.querySelector('ytmusic-player-page #song-image img, ytmusic-player-bar .image.ytmusic-player-bar');
-    art = safeArtUrl(img?.src || '');
+    artSrc = img?.src || '';
   }
+  const urls = safeArtUrls(artSrc);
   const title =
     (m?.title || document.querySelector('ytmusic-player-bar .title.ytmusic-player-bar')?.textContent || '').trim();
   const artist =
@@ -196,7 +217,7 @@ const readTrack = () => {
       document.querySelector('ytmusic-player-bar .byline.ytmusic-player-bar')?.textContent?.split('•')[0] ||
       ''
     ).trim();
-  return { art, title, artist };
+  return { art: urls.cover, vinyl: urls.vinyl, mini: urls.mini, title, artist };
 };
 
 // --- DOM elements owned by this module ---
@@ -310,10 +331,43 @@ const syncLabels = () => {
   exitBtn.setAttribute('aria-label', labelOf('exit'));
 };
 
+let lastVinylArt = '';
+let lastMiniArt = '';
+let artClearTimer = 0;
+
+const syncMiniArt = () => {
+  if (menuOpen && lastMiniArt) hud.style.setProperty('--ft-mini-art', `url(${JSON.stringify(lastMiniArt)})`);
+  else hud.style.removeProperty('--ft-mini-art');
+};
+
+const syncVinylArt = () => {
+  if (active && activeTheme === 'turntable' && lastVinylArt) {
+    if (vinylLabel.getAttribute('src') !== lastVinylArt) vinylLabel.src = lastVinylArt;
+  } else {
+    vinylLabel.removeAttribute('src');
+  }
+};
+
+const releaseArtTextures = () => {
+  clearTimeout(artClearTimer);
+  artClearTimer = 0;
+  lastArt = '';
+  lastVinylArt = '';
+  lastMiniArt = '';
+  for (const img of artImgs) {
+    img.onload = null;
+    img.classList.remove('ft-show');
+    img.removeAttribute('src');
+  }
+  vinylLabel.removeAttribute('src');
+  hud.style.removeProperty('--ft-mini-art');
+};
+
 const setMenuOpen = (open) => {
   menuOpen = open;
   themeMenu.hidden = !open;
   themeBtn.setAttribute('aria-expanded', String(open));
+  syncMiniArt();
 };
 
 // Shows the player bar, the HUD and the pointer, and hides them again once the mouse rests.
@@ -389,6 +443,7 @@ feathertune.immersiveFont = Object.freeze({
 const applyTheme = () => {
   if (config.enabled && !config.paused) html().setAttribute('data-feathertune-lyrics-theme', activeTheme);
   loadThemeFont();
+  syncVinylArt();
   syncLabels();
   if (active) notifyLyricsRelayout();
 };
@@ -425,28 +480,45 @@ const openPlayerIfNeeded = () => {
   if (toggle instanceof HTMLElement) toggle.click();
 };
 
-const showArt = (art) => {
+const showArt = (art, vinylUrl, miniUrl) => {
   lastArt = art;
+  lastVinylArt = vinylUrl;
+  lastMiniArt = miniUrl;
   artStage.classList.toggle('ft-no-art', !art);
+  syncMiniArt();
+  syncVinylArt();
   if (!art) {
-    for (const img of artImgs) img.classList.remove('ft-show');
-    hud.style.removeProperty('--ft-mini-art');
+    clearTimeout(artClearTimer);
+    artClearTimer = 0;
+    for (const img of artImgs) {
+      img.onload = null;
+      img.classList.remove('ft-show');
+      img.removeAttribute('src');
+    }
     return;
   }
-  hud.style.setProperty('--ft-mini-art', `url(${JSON.stringify(art)})`);
-  vinylLabel.src = art;
+  const prev = artImgs[artShown];
   const next = artImgs[1 - artShown];
   next.onload = () => {
     if (lastArt !== art) return;
     artShown = artImgs.indexOf(next);
     for (const img of artImgs) img.classList.toggle('ft-show', img === next);
+    clearTimeout(artClearTimer);
+    artClearTimer = setTimeout(() => {
+      artClearTimer = 0;
+      if (!prev.classList.contains('ft-show')) prev.removeAttribute('src');
+    }, 750);
   };
   next.src = art;
 };
 
 const syncTrackUi = () => {
-  const { art, title, artist } = readTrack();
-  if (art !== lastArt) showArt(art);
+  const { art, vinyl: vinylUrl, mini: miniUrl, title, artist } = readTrack();
+  if (art !== lastArt) showArt(art, vinylUrl, miniUrl);
+  else {
+    syncVinylArt();
+    syncMiniArt();
+  }
   if (title !== lastTitle) {
     lastTitle = title;
     artTitle.textContent = title;
@@ -508,6 +580,7 @@ const deactivate = () => {
   clearTimeout(idleTimer);
   clearTimeout(switchTimer);
   setMenuOpen(false);
+  releaseArtTextures();
   for (const a of ['', '-idle', '-no-lyrics', '-still', '-switching']) html().removeAttribute(`data-feathertune-immersive${a}`);
   if (!hiddenByStage) leaveFullscreen();
   notifyLyricsRelayout();
@@ -525,6 +598,7 @@ const applyState = () => {
   }
 
   ensureMounted();
+  ensureObservers();
   if (!html().hasAttribute('data-feathertune-lyrics-theme')) applyTheme();
 
   const isAd = adShowing();
@@ -753,7 +827,8 @@ window.addEventListener('resize', () => {
   if (active) notifyLyricsRelayout();
 });
 
-// Watch player-page open/close, tab switches, ad classes, and synced lyrics mounting.
+// Watch player-page open/close, tab switches, lyrics visibility and stage overlay without observing
+// class changes across the entire document.body subtree.
 let pendingCheck = 0;
 const scheduleCheck = () => {
   if (pendingCheck) return;
@@ -763,56 +838,78 @@ const scheduleCheck = () => {
   });
 };
 
-const observer = new MutationObserver((records) => {
-  for (const r of records) {
-    if (r.type === 'attributes') {
-      const t = r.target;
-      if (
-        t instanceof Element &&
-        (t.tagName === 'YTMUSIC-APP-LAYOUT' ||
-          t.tagName === 'YTMUSIC-APP' ||
-          t.tagName === 'YTMUSIC-PLAYER-PAGE' ||
-          t.id === 'movie_player' ||
-          t.tagName === 'YTMUSIC-TAB-RENDERER' ||
-          t.id === 'feathertune-lyrics')
-      ) {
-        scheduleCheck();
-        return;
-      }
-    } else if (r.type === 'childList') {
-      for (const n of [...r.addedNodes, ...r.removedNodes]) {
-        if (
-          n instanceof Element &&
-          (n.id === 'feathertune-lyrics' ||
-            n.tagName === 'YTMUSIC-PLAYER-PAGE' ||
-            n.tagName === 'YTMUSIC-PLAYER-BAR' ||
-            n.id === 'main-panel')
-        ) {
-          scheduleCheck();
-          return;
-        }
-      }
-    }
+let obsLayout = null;
+let obsPage = null;
+let obsTab = null;
+let obsLyrics = null;
+const attrObserver = new MutationObserver(scheduleCheck);
+let bootActive = false;
+const bootObserver = new MutationObserver(() => {
+  if (!config.enabled || config.paused) {
+    bootObserver.disconnect();
+    bootActive = false;
+    return;
   }
+  if (appLayout() && playerPage() && playerBar()) scheduleCheck();
 });
+
+const ensureObservers = () => {
+  const layout = appLayout();
+  const page = playerPage();
+  const tab = document.querySelector('ytmusic-tab-renderer#tab-renderer');
+  const lyricsEl = document.getElementById('feathertune-lyrics');
+  const changed =
+    (obsLayout && !obsLayout.isConnected) ||
+    (obsPage && !obsPage.isConnected) ||
+    (obsTab && !obsTab.isConnected) ||
+    (obsLyrics && !obsLyrics.isConnected) ||
+    layout !== obsLayout ||
+    page !== obsPage ||
+    tab !== obsTab ||
+    lyricsEl !== obsLyrics;
+  if (changed) {
+    attrObserver.disconnect();
+    obsLayout = layout;
+    obsPage = page;
+    obsTab = tab;
+    obsLyrics = lyricsEl;
+    if (layout) attrObserver.observe(layout, { attributes: true, attributeFilter: ['player-page-open', 'player-ui-state'] });
+    if (page) attrObserver.observe(page, { attributes: true, attributeFilter: ['player-page-open'] });
+    if (tab) attrObserver.observe(tab, { attributes: true, attributeFilter: ['page-type', 'hidden'] });
+    if (lyricsEl) attrObserver.observe(lyricsEl, { attributes: true, attributeFilter: ['hidden'] });
+  }
+  const ready = !!layout && !!page && !!playerBar() && !!tab;
+  if (ready && bootActive) {
+    bootObserver.disconnect();
+    bootActive = false;
+  } else if (!ready && !bootActive && document.body) {
+    bootObserver.observe(document.body, { childList: true, subtree: true });
+    bootActive = true;
+  }
+};
 
 const startObserving = () => {
   if (!document.body) {
     document.addEventListener('DOMContentLoaded', startObserving, { once: true });
     return;
   }
-  observer.observe(document.body, {
-    subtree: true,
-    childList: true,
+  // Stage overlay and lyrics-open attributes on <html> drive immersive state and lyrics box attachment.
+  new MutationObserver(scheduleCheck).observe(html(), {
     attributes: true,
-    attributeFilter: ['player-page-open', 'class', 'page-type', 'hidden'],
+    attributeFilter: ['data-feathertune-stage', 'data-feathertune-lyrics-open'],
   });
-  // The stage covers or uncovers the site.
-  new MutationObserver(scheduleCheck).observe(html(), { attributes: true, attributeFilter: ['data-feathertune-stage'] });
+  ensureObservers();
   syncLabels();
   applyState();
 };
 startObserving();
+
+feathertune.onGc?.(() => {
+  if (!active || document.hidden) {
+    if (!active) releaseArtTextures();
+    else if (!menuOpen) hud.style.removeProperty('--ft-mini-art');
+  }
+});
 
 feathertune.immersive = Object.freeze({
   set(data) {

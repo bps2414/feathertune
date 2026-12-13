@@ -10,10 +10,15 @@
 //! The page gets data only: `{ off, field, halo }`, each picture a `data:image/png;base64,` string or
 //! null (no cover, or it failed to load). Nothing runs between covers.
 
-use std::sync::Mutex;
+use std::future::poll_fn;
+use std::pin::pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::task::Poll;
 
 use serde_json::json;
 use tauri::{AppHandle, Manager};
+use tokio::sync::Notify;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::artwork;
@@ -37,38 +42,83 @@ const HALO_SOLID: f32 = 0.45;
 
 /// What the page was last given: game mode's `off`, the field and the halo.
 static PAGE: Mutex<(bool, Option<String>, Option<String>)> = Mutex::new((false, None, None));
+static HIDDEN: AtomicBool = AtomicBool::new(false);
+static SHOW_WAKE: OnceLock<Notify> = OnceLock::new();
+
+/// Defers ambient cover generation while hidden in the tray; generates the latest track's backdrop
+/// immediately when the main window returns.
+pub fn set_hidden(_app: &AppHandle, hidden: bool) {
+    HIDDEN.store(hidden, Ordering::Relaxed);
+    if !hidden && let Some(wake) = SHOW_WAKE.get() {
+        wake.notify_one();
+    }
+}
 
 pub fn start(app: &AppHandle) {
     let app = app.clone();
     let mut rx = app.state::<Player>().subscribe();
+    let wake = SHOW_WAKE.get_or_init(Notify::new);
     std::thread::spawn(move || {
-        // The cover URL last handled (`Some(None)`: a track without one).
-        let mut last: Option<Option<String>> = None;
-        loop {
-            match rx.blocking_recv() {
-                Ok(event) => {
-                    let wanted = event.state().track.artwork.clone();
-                    if last.as_ref() == Some(&wanted) {
-                        continue;
-                    }
-                    last = Some(wanted.clone());
-                    let (field, halo) = match wanted.map(|url| pictures(&url)) {
-                        Some(Ok((field, halo))) => (Some(field), Some(halo)),
-                        Some(Err(e)) => {
-                            eprintln!("ambient: no background: {e}");
-                            (None, None)
-                        }
-                        None => (None, None),
-                    };
-                    {
-                        let mut page = PAGE.lock().unwrap();
-                        page.1 = field;
-                        page.2 = halo;
-                    }
-                    send(&app);
+        // `latest`: most recent artwork seen from the player; `built`: last artwork actually built & sent.
+        let mut latest: Option<Option<String>> = None;
+        let mut built: Option<Option<String>> = None;
+        let build_and_send = |wanted: Option<String>| {
+            let (field, halo) = match wanted.map(|url| pictures(&url)) {
+                Some(Ok((field, halo))) => (Some(field), Some(halo)),
+                Some(Err(e)) => {
+                    eprintln!("ambient: no background: {e}");
+                    (None, None)
                 }
-                Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => break,
+                None => (None, None),
+            };
+            {
+                let mut page = PAGE.lock().unwrap();
+                page.1 = field;
+                page.2 = halo;
+            }
+            send(&app);
+        };
+        loop {
+            enum Action {
+                Track(Option<String>),
+                Shown,
+                Closed,
+            }
+            let action = tauri::async_runtime::block_on(async {
+                loop {
+                    let mut recv = pin!(rx.recv());
+                    let mut show = pin!(wake.notified());
+                    let picked = poll_fn(|cx| {
+                        if let Poll::Ready(res) = recv.as_mut().poll(cx) {
+                            return Poll::Ready(Some(res));
+                        }
+                        if show.as_mut().poll(cx).is_ready() {
+                            return Poll::Ready(None);
+                        }
+                        Poll::Pending
+                    })
+                    .await;
+                    match picked {
+                        Some(Ok(event)) => break Action::Track(event.state().track.artwork.clone()),
+                        Some(Err(RecvError::Lagged(_))) => continue,
+                        Some(Err(RecvError::Closed)) => break Action::Closed,
+                        None => break Action::Shown,
+                    }
+                }
+            });
+            match action {
+                Action::Track(wanted) => {
+                    latest = Some(wanted);
+                }
+                Action::Shown => {}
+                Action::Closed => break,
+            }
+            if HIDDEN.load(Ordering::Relaxed) || latest == built {
+                continue;
+            }
+            if let Some(wanted) = latest.clone() {
+                built = Some(wanted.clone());
+                build_and_send(wanted);
             }
         }
     });

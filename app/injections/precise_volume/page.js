@@ -62,9 +62,11 @@ const apply = (player, volume, raise) => {
   show(volume);
 };
 
+const getPlayer = () => feathertune.dom?.player?.() ?? document.querySelector(SELECTORS.player);
+
 // Moves the volume by `steps` percent (negative: down). Returns whether it did.
 const step = (steps) => {
-  const player = document.querySelector(SELECTORS.player);
+  const player = getPlayer();
   if (!usable(player)) return false;
   const current = player.getVolume();
   if (!Number.isFinite(current)) return false;
@@ -74,7 +76,7 @@ const step = (steps) => {
 
 // Sets the volume to `value` percent. Returns whether it did.
 const set = (value) => {
-  const player = document.querySelector(SELECTORS.player);
+  const player = getPlayer();
   if (!Number.isFinite(value) || !usable(player)) return false;
   apply(player, value, value > 0);
   return true;
@@ -84,7 +86,7 @@ document.addEventListener(
   'wheel',
   (e) => {
     if (e.ctrlKey || !e.target.closest?.(SELECTORS.wheelAreas)) return;
-    if (!usable(document.querySelector(SELECTORS.player))) return;
+    if (!usable(getPlayer())) return;
     e.preventDefault();
     // With Shift held Chromium reports the wheel as horizontal.
     const delta = e.deltaY || (e.shiftKey ? e.deltaX : 0);

@@ -103,6 +103,10 @@ const INJECTIONS: &[Injection] = &[
 ];
 
 static HIDDEN: AtomicBool = AtomicBool::new(false);
+/// `true` once the site document has reached `DOMContentLoaded` or `Finished` for the current load.
+/// Before that, `send` records values in `PageData` without firing wasted `site.eval` calls; `resend`
+/// flushes everything together in a single batched `eval`.
+static PAGE_READY: AtomicBool = AtomicBool::new(false);
 
 /// The last data `send` gave each module (as JSON text) and any visual updates deferred while hidden.
 #[derive(Default)]
@@ -130,6 +134,19 @@ fn is_visual(module: &str) -> bool {
     )
 }
 
+/// Marks the site webview as starting a fresh navigation so updates accumulate until the document is ready.
+pub fn mark_loading() {
+    PAGE_READY.store(false, Ordering::Relaxed);
+}
+
+/// Flushes accumulated state on the first ready signal (`DOMContentLoaded`, or `Finished` as fallback)
+/// for a navigation without sending the batch twice.
+pub fn ensure_ready(site: &Webview) {
+    if !PAGE_READY.swap(true, Ordering::Relaxed) {
+        resend(site);
+    }
+}
+
 /// Gives `module` (a `feathertune.<module>` object with a `set` function) its data. `Value::Null` clears.
 /// The same data as last time is not sent again (the page has it; a `set` would only redo its work).
 /// Visual updates while the main window is hidden are held in `PageData` and flushed together when it shows again.
@@ -143,7 +160,12 @@ pub fn send(app: &AppHandle, module: &'static str, data: &Value) {
             return;
         }
         state.values.insert(module, json.clone());
-        if HIDDEN.load(Ordering::Relaxed) && is_visual(module) {
+        if !PAGE_READY.load(Ordering::Relaxed) {
+            if HIDDEN.load(Ordering::Relaxed) && is_visual(module) {
+                state.dirty.insert(module);
+            }
+            true
+        } else if HIDDEN.load(Ordering::Relaxed) && is_visual(module) {
             state.dirty.insert(module);
             true
         } else {
@@ -159,7 +181,7 @@ pub fn send(app: &AppHandle, module: &'static str, data: &Value) {
 /// Tracks whether the main window is hidden in the tray; on show, flushes deferred visual updates in one eval.
 pub fn set_hidden(app: &AppHandle, hidden: bool) {
     HIDDEN.store(hidden, Ordering::Relaxed);
-    if hidden {
+    if hidden || !PAGE_READY.load(Ordering::Relaxed) {
         return;
     }
     let pending: Vec<_> = {
@@ -176,8 +198,9 @@ pub fn set_hidden(app: &AppHandle, hidden: bool) {
     }
 }
 
-/// Sends every module its last data again (the page finished loading).
+/// Sends every module its last data again (the page reached DOMContentLoaded or finished loading).
 pub fn resend(site: &Webview) {
+    PAGE_READY.store(true, Ordering::Relaxed);
     let hidden = HIDDEN.load(Ordering::Relaxed);
     let immediate: Vec<_> = {
         let pd = site.state::<PageData>();
@@ -201,14 +224,15 @@ pub fn resend(site: &Webview) {
 
 fn push(site: &Webview, module: &str, json: &str) {
     let ext_js = site.state::<crate::extensions::Extensions>().running().iter().any(|e| e.js.is_some());
-    let mut js = String::new();
+    let mut js = String::with_capacity(json.len() + 96);
     push_stmt(&mut js, module, json, ext_js);
     let _ = site.eval(js);
 }
 
 fn push_batch(site: &Webview, items: &[(&'static str, String)]) {
     let ext_js = site.state::<crate::extensions::Extensions>().running().iter().any(|e| e.js.is_some());
-    let mut js = String::new();
+    let cap: usize = items.iter().map(|(_, j)| j.len() + 96).sum();
+    let mut js = String::with_capacity(cap);
     for (module, json) in items {
         push_stmt(&mut js, module, json, ext_js);
     }

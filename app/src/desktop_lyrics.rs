@@ -306,6 +306,9 @@ impl Floating {
             unsafe {
                 let _ = ShowWindow(hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
             }
+            if !visible {
+                self.bitmap = None;
+            }
         }
         let fading = visible && self.view.fading();
         // A roll's frames, and the one after its end (at rest).

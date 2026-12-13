@@ -111,12 +111,81 @@ let active = []; // the lines lit now: the latest and those before it not yet ov
 let sungMain = []; // per line, the last word whose time has come (-1: none)
 let sungBg = [];
 let manualUntil = 0;
-// The site flips `disabled` on many buttons (the player bar's among them): only the tab buttons count.
-const counts = (r) =>
-  (r.attributeName !== 'disabled' && r.attributeName !== 'aria-disabled') || r.target.matches?.(TAB_BUTTON);
+let keyYs = null; // precomputed curve key Y values (built alongside `centers`)
+let keySlopes = null; // precomputed monotone cubic slopes per key
+// Targeted observers: watch only the player page, its tab strip and the tab renderer(s) instead of
+// observing all attribute changes across the entire document.body subtree.
+let watchedPage = null;
+let watchedTabs = null;
+let watchedRenderers = new Set();
 const observer = new MutationObserver((records) => {
-  if (records.some(counts)) refresh();
+  for (const r of records) {
+    if (
+      (r.attributeName !== 'disabled' && r.attributeName !== 'aria-disabled') ||
+      r.target.matches?.(TAB_BUTTON)
+    ) {
+      refresh();
+      return;
+    }
+  }
 });
+let bootstrapActive = false;
+const bootstrapObserver = new MutationObserver(() => {
+  if (!lines) {
+    bootstrapObserver.disconnect();
+    bootstrapActive = false;
+    return;
+  }
+  if (document.querySelector(PLAYER_PAGE) && document.querySelector(TAB)) {
+    refresh();
+  }
+});
+const disconnectObservers = () => {
+  observer.disconnect();
+  watchedPage = null;
+  watchedTabs = null;
+  watchedRenderers.clear();
+  if (bootstrapActive) {
+    bootstrapObserver.disconnect();
+    bootstrapActive = false;
+  }
+};
+const ensureObservers = () => {
+  const page = document.querySelector(PLAYER_PAGE);
+  const tabs = page?.querySelector('tp-yt-paper-tabs') ?? null;
+  const renderers = document.querySelectorAll(TAB);
+  let needRebind =
+    (watchedPage && !watchedPage.isConnected) ||
+    (watchedTabs && !watchedTabs.isConnected) ||
+    page !== watchedPage ||
+    tabs !== watchedTabs ||
+    renderers.length !== watchedRenderers.size;
+  if (!needRebind) {
+    for (const r of renderers) {
+      if (!watchedRenderers.has(r)) {
+        needRebind = true;
+        break;
+      }
+    }
+  }
+  if (needRebind) {
+    observer.disconnect();
+    watchedPage = page;
+    watchedTabs = tabs;
+    watchedRenderers = new Set(renderers);
+    if (page) observer.observe(page, { attributes: true, attributeFilter: ['player-page-open'] });
+    if (tabs) observer.observe(tabs, { attributes: true, attributeFilter: ['disabled', 'aria-disabled'], subtree: true });
+    for (const r of renderers) observer.observe(r, { attributes: true, attributeFilter: ['page-type'] });
+  }
+  const ready = !!page && !!tabs && renderers.length > 0;
+  if (ready && bootstrapActive) {
+    bootstrapObserver.disconnect();
+    bootstrapActive = false;
+  } else if (!ready && !bootstrapActive && document.body) {
+    bootstrapObserver.observe(page || document.body, { childList: true, subtree: true });
+    bootstrapActive = true;
+  }
+};
 let centers = null; // middle of each line below the top of the box, measured when needed
 let floor = 0; // the least middle of the view below the top of the box (see `center`)
 let anim = null; // the box's glide along the curve (see `start`), while it follows the song
@@ -127,13 +196,20 @@ let ownTop = 0; // the tab's scroll while the box glides; anything else moved it
 let pointing = 0; // timer: the pointer stopped moving over the box (see `build`)
 const POINTER_IDLE_MS = 800;
 const resizes = new ResizeObserver(() => {
-  centers = null;
+  centers = smooth = keyYs = keySlopes = null;
   if (anim) start(media());
 });
 let timer = 0;
 let due = -1; // the time (with the lead) the timer is set for
 
-const tab = () => document.querySelector(`${TAB}[page-type="${LYRICS_PAGE}"]`) ?? document.querySelector(TAB);
+let cachedTab = null;
+const tab = () => {
+  if (cachedTab?.isConnected && isOpen(cachedTab)) return cachedTab;
+  const openTab = document.querySelector(`${TAB}[page-type="${LYRICS_PAGE}"]`);
+  if (openTab) return (cachedTab = openTab);
+  if (cachedTab?.isConnected) return cachedTab;
+  return (cachedTab = document.querySelector(TAB));
+};
 const isOpen = (t) => t.getAttribute('page-type') === LYRICS_PAGE;
 let enabledButton = null;
 const lyricsButton = () => {
@@ -206,11 +282,33 @@ const valid = (data) =>
   looks(data.look) &&
   beats(data.beat);
 
+// Cancels active animations and strips compositor-layer attributes while the lyrics box is hidden.
+const releaseHiddenState = () => {
+  clearTimeout(timer);
+  timer = 0;
+  for (const a of pulses) a?.cancel();
+  for (let i = 0; i < pulses.length; i++) pulses[i] = null;
+  for (const d of dots) {
+    if (!d?.anims) continue;
+    for (const a of d.anims) a.cancel();
+    d.anims = null;
+  }
+  for (const i of active) dim(i);
+  active = [];
+  if (current >= -1 && items.length) {
+    const lo = Math.max(0, current - REACH - 1);
+    const hi = Math.min(items.length - 1, current + REACH + 1);
+    for (let i = lo; i <= hi; i++) delete items[i].dataset.d;
+  }
+  current = -1;
+  centers = smooth = keyYs = keySlopes = null;
+};
+
 const clear = () => {
   lines = null;
   ends = [];
   keys = [];
-  radii = smooth = null;
+  radii = smooth = keyYs = keySlopes = null;
   current = -1;
   active = [];
   sungMain = [];
@@ -225,7 +323,7 @@ const clear = () => {
   clearTimeout(timer);
   timer = 0;
   resizes.disconnect();
-  observer.disconnect();
+  disconnectObservers();
   // The lines may come again for the same track (a translation, a better source, a setting): the view
   // keeps its place for the new box.
   stop();
@@ -348,18 +446,14 @@ const build = () => {
   active = [];
   sungMain = lines.map(() => -1);
   sungBg = lines.map(() => -1);
-  centers = null;
+  centers = smooth = keyYs = keySlopes = null;
   resizes.observe(box);
 };
 
 // Puts the box in the tab renderer and shows it only while the Lyrics tab is the open one.
 const refresh = () => {
   if (!lines) return;
-  observer.observe(document.body, {
-    attributes: true,
-    attributeFilter: ['page-type', 'player-page-open', 'disabled', 'aria-disabled'],
-    subtree: true,
-  });
+  ensureObservers();
   enableTab();
   const t = tab();
   if (!t) return;
@@ -371,12 +465,17 @@ const refresh = () => {
     box.parentElement?.removeAttribute('data-feathertune-lyrics');
     t.prepend(box);
   }
+  const wasHidden = box.hidden;
   box.hidden = !open;
   t.toggleAttribute('data-feathertune-lyrics', open);
   // Other modules ease off while our lyrics show (ambient/style.css).
   document.documentElement.toggleAttribute('data-feathertune-lyrics-open', open);
+  if (!open) {
+    if (!wasHidden) releaseHiddenState();
+    return;
+  }
   follow();
-  if (open) sync(document.querySelector('video'), true);
+  sync(media(), true);
 };
 
 // The last entry (line or word) whose time has come.
@@ -530,11 +629,9 @@ const light = (next) => {
 };
 
 // Distance from the current line (0 to REACH; farther lines keep the default look). style.css fades the
-// lines up to 4 away and makes every line with a distance a layer of its own, so a line becomes one (and
-// draws its glow) about three lines before it is near enough to fade, mostly off screen, instead of at the
-// switch that brings it on. Only the lines around the old and the new current one are touched. Before the
-// first line (-1) the distance is from just above it, so the lines to come are lit as the next ones.
-const REACH = 7;
+// lines up to 4 away (and immersive themes style up to 4), while only current + immediate neighbors hold
+// promoted compositor layers and glow textures. Only the lines around the old and new current are touched.
+const REACH = 5;
 const fade = (from, to) => {
   const near = new Set();
   for (const center of [from, to]) {
@@ -617,7 +714,7 @@ const center = (i) => {
     const t = box.parentNode;
     floor =
       t instanceof Element ? t.clientHeight / 2 - (top - shown() - t.getBoundingClientRect().top + t.scrollTop) : 0;
-    smooth = null;
+    smooth = keyYs = keySlopes = null;
   }
   return centers[i] ?? 0;
 };
@@ -628,6 +725,7 @@ const center = (i) => {
 // view rests on it; a shorter one gets one key in the middle and the view glides through it.
 const buildKeys = () => {
   keys = [];
+  keyYs = keySlopes = null;
   const add = (ms, i) => {
     while (keys.length && keys[keys.length - 1].ms >= ms) keys.pop();
     keys.push({ ms, i });
@@ -671,8 +769,11 @@ const buildRadii = () => {
   const count = Math.ceil((keys[keys.length - 1].ms + SMOOTH_MAX_MS - sampleStart) / SAMPLE_MS) + 1;
   const widths = new Float64Array(count);
   let dense = false;
+  let lineIdx = 0;
   for (let s = 0; s < count; s++) {
-    const i = Math.max(0, indexAt(lines, sampleStart + s * SAMPLE_MS));
+    const t = sampleStart + s * SAMPLE_MS;
+    while (lineIdx + 1 < n && lines[lineIdx + 1].ms <= t) lineIdx++;
+    const i = lines[0].ms <= t ? lineIdx : 0;
     const a = Math.max(0, i - 2);
     const b = Math.min(n - 1, i + 2);
     const gap = b > a ? (lines[b].ms - lines[a].ms) / (b - a) : Infinity;
@@ -686,46 +787,79 @@ const buildRadii = () => {
   radii = Uint32Array.from(average(widths, ease), (w) => Math.round(w / 2 / SAMPLE_MS));
 };
 
-const keyY = (j) => Math.max(center(keys[j].i), floor);
-const secant = (j) => (keyY(j + 1) - keyY(j)) / (keys[j + 1].ms - keys[j].ms);
-// The curve's slope at key j: flat at the ends and where it rests, else a weighted harmonic mean of the
-// two sides (monotone cubic interpolation, so the view never overshoots a line or turns back).
-const slope = (j) => {
-  if (j === 0 || j === keys.length - 1) return 0;
-  const d0 = secant(j - 1);
-  const d1 = secant(j);
-  if (d0 * d1 <= 0) return 0;
-  const h0 = keys[j].ms - keys[j - 1].ms;
-  const h1 = keys[j + 1].ms - keys[j].ms;
-  return (3 * (h0 + h1)) / ((2 * h1 + h0) / d0 + (h1 + 2 * h0) / d1);
+// Precomputes key Y coordinates and monotone cubic slopes once per layout measurement so curve
+// sampling is O(1) without redundant binary searches or repeated secant/slope calculations.
+const ensureCurve = () => {
+  const n = keys.length;
+  if (!n) return false;
+  if (!centers) center(0);
+  if (keyYs && keySlopes && keyYs.length === n) return true;
+  const ys = new Float64Array(n);
+  for (let j = 0; j < n; j++) ys[j] = Math.max(centers[keys[j].i] ?? 0, floor);
+  const slopes = new Float64Array(n);
+  if (n > 2) {
+    let h0 = keys[1].ms - keys[0].ms;
+    let d0 = (ys[1] - ys[0]) / h0;
+    for (let j = 1; j < n - 1; j++) {
+      const h1 = keys[j + 1].ms - keys[j].ms;
+      const d1 = (ys[j + 1] - ys[j]) / h1;
+      if (d0 * d1 > 0) {
+        slopes[j] = (3 * (h0 + h1)) / ((2 * h1 + h0) / d0 + (h1 + 2 * h0) / d1);
+      }
+      h0 = h1;
+      d0 = d1;
+    }
+  }
+  keyYs = ys;
+  keySlopes = slopes;
+  return true;
+};
+
+const evalCurveSegment = (j, ms) => {
+  const h = keys[j + 1].ms - keys[j].ms;
+  const s = (ms - keys[j].ms) / h;
+  const s2 = s * s;
+  const s3 = s2 * s;
+  return (
+    (2 * s3 - 3 * s2 + 1) * keyYs[j] +
+    (s3 - 2 * s2 + s) * h * keySlopes[j] +
+    (3 * s2 - 2 * s3) * keyYs[j + 1] +
+    (s3 - s2) * h * keySlopes[j + 1]
+  );
 };
 
 // The curve through the keys at `ms`, smooth in place and speed, so the view never stops between lines
 // it has no time to rest on.
 const curveAt = (ms) => {
   const n = keys.length;
-  if (!n) return center(0);
-  if (ms <= keys[0].ms) return keyY(0);
-  if (ms >= keys[n - 1].ms) return keyY(n - 1);
-  const j = indexAt(keys, ms);
-  const h = keys[j + 1].ms - keys[j].ms;
-  const s = (ms - keys[j].ms) / h;
-  const s2 = s * s;
-  const s3 = s2 * s;
-  return (
-    (2 * s3 - 3 * s2 + 1) * keyY(j) +
-    (s3 - 2 * s2 + s) * h * slope(j) +
-    (3 * s2 - 2 * s3) * keyY(j + 1) +
-    (s3 - s2) * h * slope(j + 1)
-  );
+  if (!n || !ensureCurve()) return center(0);
+  if (ms <= keys[0].ms) return keyYs[0];
+  if (ms >= keys[n - 1].ms) return keyYs[n - 1];
+  return evalCurveSegment(indexAt(keys, ms), ms);
 };
 
 // Where the middle of the view should be at `ms`: the curve, averaged in fast parts (see `buildRadii`).
 const goal = (ms) => {
   if (!radii) return curveAt(ms);
-  center(0); // measures the lines if needed, which drops an average built on the old ones
+  if (!ensureCurve()) return center(0);
   if (!smooth) {
-    const raw = Float64Array.from(radii, (_, s) => curveAt(sampleStart + s * SAMPLE_MS));
+    const n = keys.length;
+    const count = radii.length;
+    const raw = new Float64Array(count);
+    let j = 0;
+    const firstMs = keys[0].ms;
+    const lastMs = keys[n - 1].ms;
+    for (let s = 0; s < count; s++) {
+      const t = sampleStart + s * SAMPLE_MS;
+      if (t <= firstMs) {
+        raw[s] = keyYs[0];
+      } else if (t >= lastMs) {
+        raw[s] = keyYs[n - 1];
+      } else {
+        while (j + 1 < n - 1 && keys[j + 1].ms <= t) j++;
+        raw[s] = evalCurveSegment(j, t);
+      }
+    }
     smooth = average(average(raw, radii), radii);
   }
   const f = (ms - sampleStart) / SAMPLE_MS;
@@ -735,7 +869,7 @@ const goal = (ms) => {
   return smooth[s] + (smooth[s + 1] - smooth[s]) * (f - s);
 };
 
-const media = () => document.querySelector('video');
+const media = () => feathertune.dom?.video?.() ?? document.querySelector('video');
 // `feathertune.covered`: the stage (injections/stage/) covers the site, so nothing here is seen.
 const canRun = (v) =>
   !!lines &&
@@ -1021,12 +1155,17 @@ feathertune.lyricsFont = Object.freeze({
   },
 });
 
+feathertune.onGc?.(() => {
+  if (document.hidden || !box || box.hidden) {
+    centers = smooth = keyYs = keySlopes = null;
+  }
+});
+
 feathertune.lyrics = Object.freeze({
   relayout() {
     if (!lines || !box) return;
     stop();
-    centers = null;
-    smooth = null;
+    centers = smooth = keyYs = keySlopes = null;
     const v = media();
     if (v) {
       follow();

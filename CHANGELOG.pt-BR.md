@@ -2,6 +2,13 @@
 
 O que mudou em cada versão do feathertune. Os instaladores estão na [página de releases](https://github.com/bps2414/feathertune/releases). (English: [CHANGELOG.md](CHANGELOG.md))
 
+## 1.8.1 — 2026-12-14
+
+- **Sem stutter no áudio em segundo plano:** removida a coleta de lixo forçada e a limpeza de memória a cada dois minutos que atingiam os processos de áudio e do renderer durante a reprodução. O serviço de áudio do WebView2 agora fica fora do Modo de Eficiência do Windows (EcoQoS), com prioridade acima do normal e sem redução de working set, e o renderer fica fora de EcoQoS enquanto toca. A limpeza completa de memória roda uma única vez depois de 15 segundos pausado em segundo plano.
+- **Muito mais leve minimizado ou atrás de jogos:** minimizar a janela agora coloca o WebView2 no mesmo estado econômico da bandeja, buscas de letra e cor do álbum esperam até alguma janela visível precisar delas, a barra de título pula animações de 30 fps quando sem foco, o progresso na barra de tarefas pausa atrás de apps e jogos em tela cheia, e o worker do crossfade dorme até perto da janela do fade.
+- **Scripts da página e Web Audio mais leves:** a aba Letra só monta o DOM quando está aberta e visível, os pings de posição em segundo plano passam para 45 s sem reprocessar a fila, e a análise de faixa recicla os buffers do AudioWorklet e da FFT sem alocar por quadro.
+- Ainda não conferido no app rodando: sessões longas em segundo plano, carga em jogos e medições do `measure.ps1` neste build.
+
 ## 1.8.0 — 2026-12-13
 
 - **App mais leve no Windows:** uma passada em inicialização, CPU, memória e desenho. Os dados da página vão assim que ela fica pronta, o grafo de áudio só começa quando um efeito, a análise, o crossfade ou o visualizador precisa dele, as letras mantêm menos camadas com brilho, e a barra de título, as letras e as capas reaproveitam o que já desenharam.

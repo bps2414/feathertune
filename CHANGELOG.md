@@ -2,6 +2,13 @@
 
 What changed in each release of feathertune. Installers are on the [releases page](https://github.com/bps2414/feathertune/releases). (pt-BR: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md))
 
+## 1.8.1 — 2026-12-14
+
+- **No more audio stutter in the background:** stopped the 2-minute forced garbage collection and working-set trims that hit the audio and renderer processes while music played. WebView2's audio service is now kept out of Windows Efficiency Mode (EcoQoS) at above-normal priority and never trimmed, and the renderer stays out of EcoQoS while playing. Full memory cleanup runs once after playback has been paused in the background for 15 seconds.
+- **Much lighter while minimized or behind games:** minimizing the window now puts WebView2 in the same low-memory background state as the tray, lyrics and album-color lookups wait until a visible view needs them, the title bar skips 30 fps animations while unfocused, taskbar progress pauses behind full-screen apps and games, and the crossfade worker sleeps until near the fade window.
+- **Lighter page scripts and Web Audio:** the Lyrics tab builds its lines only when opened and visible, background position pings run every 45 s without re-scanning the queue, and track analysis recycles its AudioWorklet and FFT buffers with zero per-frame allocations.
+- Not verified yet in the running app: long background playback, gaming load and `measure.ps1` numbers on this build.
+
 ## 1.8.0 — 2026-12-13
 
 - **A lighter app on Windows:** a pass over startup, CPU, memory and drawing. The page's data is sent as soon as the page is ready, the audio graph starts only when an effect, analysis, crossfade or the visualizer needs it, the lyrics keep fewer glowing layers, and the title bar, lyrics and covers reuse what they already drew.

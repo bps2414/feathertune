@@ -26,12 +26,13 @@ use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Shell::{
-    DefSubclassProc, ITaskbarList3, RemoveWindowSubclass, SetWindowSubclass, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED,
+    DefSubclassProc, ITaskbarList3, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+    RemoveWindowSubclass, SHQueryUserNotificationState, SetWindowSubclass, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED,
     THB_FLAGS, THB_ICON, THB_TOOLTIP, THBF_ENABLED, THBN_CLICKED, THUMBBUTTON, TaskbarList,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ChangeWindowMessageFilterEx, CreateIconIndirect, DestroyIcon, HICON, ICONINFO, IsWindowVisible, MSGFLT_ALLOW,
-    PostMessageW, RegisterWindowMessageW, SM_CXSMICON, WM_APP, WM_COMMAND, WM_NCDESTROY,
+    ChangeWindowMessageFilterEx, CreateIconIndirect, DestroyIcon, HICON, ICONINFO, IsIconic, IsWindowVisible,
+    MSGFLT_ALLOW, PostMessageW, RegisterWindowMessageW, SM_CXSMICON, WM_APP, WM_COMMAND, WM_NCDESTROY,
 };
 use windows::core::{Result, w};
 
@@ -125,16 +126,27 @@ pub fn refresh() {
     }
 }
 
+/// Whether another full-screen app or game currently covers the taskbar.
+fn fullscreen_app_active() -> bool {
+    unsafe {
+        matches!(SHQueryUserNotificationState(), Ok(QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE))
+    }
+}
+
 fn worker(app: &AppHandle, hwnd: isize, mut rx: Receiver<Event>) {
     let post = || unsafe {
         let _ = PostMessageW(Some(HWND(hwnd as _)), WM_UPDATE, WPARAM(0), LPARAM(0));
     };
     loop {
         let shown = unsafe { IsWindowVisible(HWND(hwnd as _)).as_bool() };
+        let minimized = unsafe { IsIconic(HWND(hwnd as _)).as_bool() };
         let show_progress = app.state::<Live>().get().taskbar.progress;
-        let tick = app.state::<Player>().current().filter(|s| shown && show_progress && !s.paused).map(|s| {
-            Duration::from_secs_f64(s.track.duration / 100.0).clamp(Duration::from_secs(1), Duration::from_secs(5))
-        });
+        let fullscreen = shown && fullscreen_app_active();
+        let tick =
+            app.state::<Player>().current().filter(|s| shown && show_progress && !s.paused && !fullscreen).map(|s| {
+                let min_interval = if minimized { Duration::from_secs(5) } else { Duration::from_secs(1) };
+                Duration::from_secs_f64(s.track.duration / 100.0).clamp(min_interval, Duration::from_secs(5))
+            });
         // The timeout is made inside the async block: its timer needs the runtime (see lastfm.rs).
         let received = match tick {
             Some(d) => tauri::async_runtime::block_on(async { tokio::time::timeout(d, rx.recv()).await }).ok(),
@@ -142,7 +154,8 @@ fn worker(app: &AppHandle, hwnd: isize, mut rx: Receiver<Event>) {
         };
         match received {
             Some(Err(RecvError::Closed)) => break,
-            _ => post(),
+            _ if !fullscreen => post(),
+            _ => {}
         }
     }
 }

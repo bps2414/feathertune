@@ -81,6 +81,7 @@ pub fn report(app: &AppHandle) -> String {
         a.crossfade_ms, a.curve, a.fade_in_ms
     );
     let _ = writeln!(out, "[transition] {}", crate::deck::status());
+    let _ = writeln!(out, "[memory] {}", crate::memory::status());
     drop(settings);
 
     let _ = writeln!(out, "\n[now]");

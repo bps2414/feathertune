@@ -740,23 +740,36 @@ impl TitleBar {
         }
     }
 
-    /// A new track: start flowing to its shape.
+    /// A new track: start flowing to its shape (skip morph animation when unfocused/hidden).
     fn track_changed(&mut self, hwnd: HWND) {
+        let on_screen = unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() } && !strip_hidden();
         let seed = self.now.lock().unwrap().seed;
         if seed != self.to {
-            self.from = self.to;
-            self.to = seed;
-            self.morph = Some(Instant::now());
+            if self.active && on_screen {
+                self.from = self.to;
+                self.to = seed;
+                self.morph = Some(Instant::now());
+            } else {
+                self.from = seed;
+                self.to = seed;
+                self.morph = None;
+            }
         }
         self.schedule(hwnd);
-        invalidate(hwnd);
+        if on_screen {
+            invalidate(hwnd);
+        }
     }
 
-    /// Starts or stops the frame timer: it runs only while there is something to move on screen.
+    /// Starts or stops the frame timer: it runs only while there is something to move on screen and focused.
     fn schedule(&mut self, hwnd: HWND) {
         let on_screen = unsafe { IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() } && !strip_hidden();
+        if (!self.active || !on_screen) && self.morph.is_some() {
+            self.from = self.to;
+            self.morph = None;
+        }
         let drifting = ANIMATED.load(Ordering::Relaxed) && self.active && on_screen;
-        let flowing = (self.morph.is_some() || gfx::fading()) && on_screen;
+        let flowing = (self.morph.is_some() || gfx::fading()) && self.active && on_screen;
         let run = match (flowing, drifting) {
             (true, _) => Some(FRAME_MS),
             (false, true) => Some(DRIFT_FRAME_MS),
@@ -1280,7 +1293,11 @@ unsafe extern "system" fn subclass(
             return LRESULT(0);
         }
         WM_SIZE => {
+            let app = with_bar(data, |bar| bar.window.app_handle().clone());
             if wparam.0 != SIZE_MINIMIZED as usize {
+                if let Some(app) = &app {
+                    crate::set_minimized(app, false);
+                }
                 if let Some(controller) = with_bar(data, |bar| bar.controller.clone()) {
                     layout_controller(
                         &controller,
@@ -1294,12 +1311,13 @@ unsafe extern "system" fn subclass(
                         let _ = PostMessageW(Some(hwnd), WM_LEAVE_FULLSCREEN, WPARAM(0), LPARAM(0));
                     }
                 }
-            } else if let Some(app) = with_bar(data, |bar| bar.window.app_handle().clone())
-                && crate::stage::close_page(&app)
-            {
-                // Minimized: the stage ends, and the window leaves fullscreen once it is back (leaving it
-                // now would restore it: tao puts the saved placement back).
-                LEAVE_ON_RESTORE.store(true, Ordering::Relaxed);
+            } else if let Some(app) = &app {
+                if crate::stage::close_page(app) {
+                    // Minimized: the stage ends, and the window leaves fullscreen once it is back (leaving it
+                    // now would restore it: tao puts the saved placement back).
+                    LEAVE_ON_RESTORE.store(true, Ordering::Relaxed);
+                }
+                crate::set_minimized(app, true);
             }
             with_bar(data, |bar| bar.schedule(hwnd));
         }

@@ -1249,6 +1249,7 @@ pub fn open(app: &AppHandle) {
         crate::show_main(app);
     }
     crate::diag::log("stage", "open");
+    crate::lyrics::wake();
     if let Some(wake) = ART_WAKE.get() {
         wake.notify_one();
     }

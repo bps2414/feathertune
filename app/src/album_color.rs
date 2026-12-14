@@ -9,10 +9,15 @@
 //! dark (white text on it), and the glows' luminance is capped so white text over them keeps its
 //! contrast. A track without a cover, or a failed download, goes back to the default look.
 
-use std::sync::Mutex;
+use std::future::poll_fn;
+use std::pin::pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::task::Poll;
 
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
+use tokio::sync::Notify;
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::artwork::{self, Art};
@@ -27,37 +32,89 @@ const GRAY: f32 = 0.12;
 /// The current cover's page colors (accent, ink, text on the accent; `#rrggbb`), for the phone remote. Empty
 /// without a cover.
 static COLORS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static BACKGROUND: AtomicBool = AtomicBool::new(false);
+static WAKE: OnceLock<Notify> = OnceLock::new();
 
 pub fn colors() -> Vec<String> {
     COLORS.lock().unwrap().clone()
 }
 
+/// Defers cover download and palette extraction while no visual consumer is active in the background.
+pub fn set_background(_app: &AppHandle, background: bool) {
+    BACKGROUND.store(background, Ordering::Relaxed);
+    if !background {
+        wake();
+    }
+}
+
+/// Wakes the album-color worker when a consumer (mini player, tray menu, phone remote) becomes active.
+pub fn wake() {
+    if let Some(w) = WAKE.get() {
+        w.notify_one();
+    }
+}
+
+fn needed(app: &AppHandle) -> bool {
+    !BACKGROUND.load(Ordering::Relaxed)
+        || crate::miniplayer::is_open()
+        || crate::traymenu::is_open()
+        || crate::remote::has_sessions(app)
+}
+
 pub fn start(app: &AppHandle) {
     let app = app.clone();
     let mut rx = app.state::<Player>().subscribe();
+    let wake = WAKE.get_or_init(Notify::new);
     std::thread::spawn(move || {
-        // The cover URL last handled (`Some(None)`: a track without one); a new track on the same
-        // cover (an album) costs nothing.
-        let mut last: Option<Option<String>> = None;
+        // `latest`: most recent cover seen from the player; `built`: last cover actually decoded & applied.
+        let mut latest: Option<Option<String>> = None;
+        let mut built: Option<Option<String>> = None;
         loop {
-            match rx.blocking_recv() {
-                Ok(event) => {
-                    let wanted = event.state().track.artwork.clone();
-                    if last.as_ref() == Some(&wanted) {
-                        continue;
-                    }
-                    last = Some(wanted.clone());
-                    let look = wanted.and_then(|url| match artwork::load(&url) {
-                        Ok(art) => Some(look(&art)),
-                        Err(e) => {
-                            eprintln!("album color: artwork not loaded: {e}");
-                            None
+            enum Action {
+                Track(Option<String>),
+                Wake,
+                Closed,
+            }
+            let action = tauri::async_runtime::block_on(async {
+                loop {
+                    let mut recv = pin!(rx.recv());
+                    let mut woke = pin!(wake.notified());
+                    let picked = poll_fn(|cx| {
+                        if let Poll::Ready(res) = recv.as_mut().poll(cx) {
+                            return Poll::Ready(Some(res));
                         }
-                    });
-                    apply(&app, look);
+                        if woke.as_mut().poll(cx).is_ready() {
+                            return Poll::Ready(None);
+                        }
+                        Poll::Pending
+                    })
+                    .await;
+                    match picked {
+                        Some(Ok(event)) => break Action::Track(event.state().track.artwork.clone()),
+                        Some(Err(RecvError::Lagged(_))) => continue,
+                        Some(Err(RecvError::Closed)) => break Action::Closed,
+                        None => break Action::Wake,
+                    }
                 }
-                Err(RecvError::Lagged(_)) => {}
-                Err(RecvError::Closed) => break,
+            });
+            match action {
+                Action::Track(wanted) => latest = Some(wanted),
+                Action::Wake => {}
+                Action::Closed => break,
+            }
+            if !needed(&app) || latest == built {
+                continue;
+            }
+            if let Some(wanted) = latest.clone() {
+                built = Some(wanted.clone());
+                let look = wanted.and_then(|url| match artwork::load(&url) {
+                    Ok(art) => Some(look(&art)),
+                    Err(e) => {
+                        eprintln!("album color: artwork not loaded: {e}");
+                        None
+                    }
+                });
+                apply(&app, look);
             }
         }
     });

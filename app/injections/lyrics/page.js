@@ -450,30 +450,37 @@ const build = () => {
   resizes.observe(box);
 };
 
-// Puts the box in the tab renderer and shows it only while the Lyrics tab is the open one.
+// Puts the box in the tab renderer and shows it only while the Lyrics tab is open and visible.
+// Defers building hundreds/thousands of line/word DOM nodes while the Lyrics tab is closed or hidden.
 const refresh = () => {
   if (!lines) return;
   ensureObservers();
   enableTab();
   const t = tab();
   if (!t) return;
-  if (!box) build();
   const open = isOpen(t);
-  // Before the box moves or hides, so its place goes into the scroll of the tab it is in.
-  if (box.parentNode !== t || !open) stop();
+  if (!open || document.hidden) {
+    if (box) {
+      stop();
+      const wasHidden = box.hidden;
+      box.hidden = true;
+      if (!wasHidden) releaseHiddenState();
+    }
+    t.toggleAttribute('data-feathertune-lyrics', false);
+    document.documentElement.toggleAttribute('data-feathertune-lyrics-open', false);
+    return;
+  }
+  if (!box) build();
+  // Before the box moves, so its place goes into the scroll of the tab it is in.
   if (box.parentNode !== t) {
+    stop();
     box.parentElement?.removeAttribute('data-feathertune-lyrics');
     t.prepend(box);
   }
-  const wasHidden = box.hidden;
-  box.hidden = !open;
-  t.toggleAttribute('data-feathertune-lyrics', open);
+  box.hidden = false;
+  t.toggleAttribute('data-feathertune-lyrics', true);
   // Other modules ease off while our lyrics show (ambient/style.css).
-  document.documentElement.toggleAttribute('data-feathertune-lyrics-open', open);
-  if (!open) {
-    if (!wasHidden) releaseHiddenState();
-    return;
-  }
+  document.documentElement.toggleAttribute('data-feathertune-lyrics-open', true);
   follow();
   sync(media(), true);
 };
@@ -1075,9 +1082,15 @@ document.addEventListener(
 
 // Media events do not bubble, but a capturing listener on the document gets them (same as the bridge).
 const onTime = (e) => {
-  if (!lines || !(e.target instanceof HTMLVideoElement)) return;
+  if (!lines || document.hidden || !(e.target instanceof HTMLVideoElement)) return;
   const t = tab();
-  if (!box || !t || box.parentNode !== t || box.hidden === isOpen(t)) {
+  if (!t) return;
+  const open = isOpen(t);
+  if (!open) {
+    if (box && !box.hidden) refresh();
+    return;
+  }
+  if (!box || box.parentNode !== t || box.hidden) {
     refresh();
     return;
   }
@@ -1090,6 +1103,9 @@ const onTime = (e) => {
   sync(e.target, e.type === 'seeked');
 };
 const onVisibility = (e) => {
+  if (!document.hidden && lines && (!box || box.hidden)) {
+    refresh();
+  }
   follow();
   if (document.hidden || !document.hasFocus()) {
     for (const a of pulses) a?.cancel();

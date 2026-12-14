@@ -415,6 +415,11 @@ pub fn apply(app: &AppHandle) {
     }
 }
 
+/// Whether at least one paired phone currently has an active remote session.
+pub fn has_sessions(app: &AppHandle) -> bool {
+    app.try_state::<Remote>().is_some_and(|r| !r.lock().sessions.is_empty())
+}
+
 /// The album colors changed: the sessions get the state again with them.
 pub fn refresh(app: &AppHandle) {
     if let Some(remote) = app.try_state::<Remote>()
@@ -797,6 +802,8 @@ impl Shared {
         let id = inner.next_session;
         inner.last_seen.insert(key.to_owned(), now_s());
         inner.sessions.insert(id, Session { key: key.to_owned(), tx });
+        drop(inner);
+        crate::album_color::wake();
         Ok(id)
     }
 

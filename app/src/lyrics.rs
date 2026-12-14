@@ -53,15 +53,19 @@
 //!   in that language get none. The page gets `translation: [text | null, ...]` (one per line), and
 //!   its source in `credit`; a new language applies from the next track, "off" at once.
 
+use std::future::poll_fn;
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::task::Poll;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
+use tokio::sync::Notify;
 use tokio::sync::broadcast::error::RecvError;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
@@ -382,43 +386,109 @@ struct CachedTranslation {
     lines: Vec<Option<String>>,
 }
 
+static BACKGROUND: AtomicBool = AtomicBool::new(false);
+static WAKE: OnceLock<Notify> = OnceLock::new();
+
+/// Defers lyrics HTTP lookups and translations while the main window is in the background and no
+/// secondary lyrics view (floating lyrics, mini player lyrics band, Share or Stage) is open.
+pub fn set_background(_app: &AppHandle, background: bool) {
+    BACKGROUND.store(background, Ordering::Relaxed);
+    if !background {
+        wake();
+    }
+}
+
+/// Wakes the lyrics worker when a consumer opens so a deferred track lookup runs right away.
+pub fn wake() {
+    if let Some(w) = WAKE.get() {
+        w.notify_one();
+    }
+}
+
+fn needed(app: &AppHandle) -> bool {
+    !BACKGROUND.load(Ordering::Relaxed)
+        || crate::desktop_lyrics::is_open()
+        || crate::miniplayer::lyrics_open()
+        || crate::stage::is_open()
+        || crate::share_lyrics::is_open(app)
+}
+
 /// `page`: the `synced_lyrics` plugin is on, so the page gets the lines too.
 pub fn start(app: &AppHandle, profile: &Path, page: bool) {
     let app = app.clone();
     app.state::<Lyrics>().page.store(page, Ordering::Relaxed);
     let dir = profile.join("lyrics-cache");
     let mut rx = app.state::<Player>().subscribe();
+    let wake = WAKE.get_or_init(Notify::new);
     std::thread::spawn(move || {
         let agent = agent();
         // Every ask takes the next number; an ask whose number is no longer the last is stale.
         let generation = Arc::new(AtomicU64::new(0));
-        // The track shown (`track_key`) and the duration it was asked with.
+        // The track shown (`track_key`), its latest metadata, and the duration it was asked with.
         let mut current = String::new();
+        let mut latest_track: Option<Track> = None;
         let mut asked: Option<f64> = None;
         loop {
-            let state = match rx.blocking_recv() {
-                Ok(event) => event.state().clone(),
-                Err(RecvError::Lagged(_)) => continue,
-                Err(RecvError::Closed) => break,
-            };
-            let track = &state.track;
-            // At a track change the title, the artist and the duration arrive one after the other. The
-            // video id is not part of it: it comes and goes with the page, not with the song.
-            let key = track_key(track);
-            if key != current {
-                crate::diag::log(
-                    "lyrics",
-                    format_args!(
-                        "track {:?} by {:?} (id {:?}, {:.1} s)",
-                        track.title, track.artist, track.id, track.duration
-                    ),
-                );
-                current = key;
-                asked = None;
-                generation.fetch_add(1, Ordering::SeqCst);
-                *app.state::<Lyrics>().found.lock().unwrap() = None;
-                publish(&app);
+            enum Action {
+                Event(Track),
+                Wake,
+                Closed,
             }
+            let action = tauri::async_runtime::block_on(async {
+                loop {
+                    let mut recv = pin!(rx.recv());
+                    let mut woke = pin!(wake.notified());
+                    let picked = poll_fn(|cx| {
+                        if let Poll::Ready(res) = recv.as_mut().poll(cx) {
+                            return Poll::Ready(Some(res));
+                        }
+                        if woke.as_mut().poll(cx).is_ready() {
+                            return Poll::Ready(None);
+                        }
+                        Poll::Pending
+                    })
+                    .await;
+                    match picked {
+                        Some(Ok(event)) => break Action::Event(event.state().track.clone()),
+                        Some(Err(RecvError::Lagged(_))) => {
+                            if let Some(s) = app.state::<Player>().current() {
+                                break Action::Event(s.track);
+                            }
+                            continue;
+                        }
+                        Some(Err(RecvError::Closed)) => break Action::Closed,
+                        None => break Action::Wake,
+                    }
+                }
+            });
+            match action {
+                Action::Event(track) => {
+                    // At a track change the title, the artist and the duration arrive one after the other. The
+                    // video id is not part of it: it comes and goes with the page, not with the song.
+                    let key = track_key(&track);
+                    if key != current {
+                        crate::diag::log(
+                            "lyrics",
+                            format_args!(
+                                "track {:?} by {:?} (id {:?}, {:.1} s)",
+                                track.title, track.artist, track.id, track.duration
+                            ),
+                        );
+                        current = key;
+                        asked = None;
+                        generation.fetch_add(1, Ordering::SeqCst);
+                        *app.state::<Lyrics>().found.lock().unwrap() = None;
+                        publish(&app);
+                    }
+                    latest_track = Some(track);
+                }
+                Action::Wake => {}
+                Action::Closed => break,
+            }
+            if !needed(&app) {
+                continue;
+            }
+            let Some(track) = latest_track.as_ref() else { continue };
             // The duration arrives after the title; one that is far from the one asked (an ad's or the
             // previous track's came first) is asked again, unless lines are already shown for the track.
             if track.duration <= 0.0 {
@@ -442,7 +512,7 @@ pub fn start(app: &AppHandle, profile: &Path, page: bool) {
             std::thread::spawn(move || {
                 let live = || generation.load(Ordering::SeqCst) == mine;
                 std::thread::sleep(SETTLE);
-                if !live() {
+                if !live() || !needed(&app) {
                     return;
                 }
                 let (providers, target) = {

@@ -801,7 +801,9 @@ for (const type of ['play', 'pause', 'loadedmetadata', 'ended']) {
   document.addEventListener(
     type,
     (e) => {
-      if (e.target instanceof HTMLVideoElement) applyState();
+      if (!(e.target instanceof HTMLVideoElement)) return;
+      if (document.hidden && !active) return;
+      applyState();
     },
     true,
   );
@@ -810,7 +812,7 @@ for (const type of ['play', 'pause', 'loadedmetadata', 'ended']) {
 document.addEventListener(
   'timeupdate',
   () => {
-    if (!config.enabled || config.paused || !(active || wanted || hiddenByAd)) return;
+    if (document.hidden || !config.enabled || config.paused || !(active || wanted || hiddenByAd)) return;
     const { art, title, artist } = readTrack();
     if (art !== lastArt || title !== lastTitle || artist !== lastArtist) syncTrackUi();
     if (adShowing() !== hiddenByAd) applyState();
@@ -820,7 +822,10 @@ document.addEventListener(
 
 feathertune.ad?.listen(() => applyState());
 
-document.addEventListener('visibilitychange', syncMotion);
+document.addEventListener('visibilitychange', () => {
+  syncMotion();
+  if (!document.hidden) applyState();
+});
 window.addEventListener('focus', syncMotion);
 window.addEventListener('blur', syncMotion);
 window.addEventListener('resize', () => {

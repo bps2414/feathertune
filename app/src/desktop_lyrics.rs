@@ -116,7 +116,10 @@ pub fn open(app: &AppHandle) {
             return;
         }
         match unsafe { create(&handle) } {
-            Ok(()) => save(&handle, |s| s.open = true),
+            Ok(()) => {
+                save(&handle, |s| s.open = true);
+                crate::lyrics::wake();
+            }
             Err(e) => eprintln!("floating lyrics unavailable: {e}"),
         }
     });
@@ -152,6 +155,8 @@ pub fn set_suspended(app: &AppHandle, on: bool) {
             // mode on again, and leave the window open during it.
             if let Err(e) = unsafe { create(&handle) } {
                 eprintln!("floating lyrics unavailable: {e}");
+            } else {
+                crate::lyrics::wake();
             }
         }
     });

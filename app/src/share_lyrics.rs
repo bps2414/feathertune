@@ -79,6 +79,11 @@ static COVER: Mutex<Option<(String, Value, Value, Value)>> = Mutex::new(None);
 /// The files saved while the app runs: the only ones `share_reveal` shows.
 static SAVED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
+/// Whether the share editor window is currently open.
+pub fn is_open(app: &AppHandle) -> bool {
+    app.get_webview_window(LABEL).is_some()
+}
+
 /// Opens the window on Lyrics, or brings it to the front. Does nothing when the plugin is off.
 pub fn open(app: &AppHandle) {
     open_mode(app, "lyrics");
@@ -94,6 +99,7 @@ fn open_mode(app: &AppHandle, mode: &'static str) {
     if !app.state::<Live>().plugin("share_lyrics") {
         return;
     }
+    crate::lyrics::wake();
     let _ = APP.set(app.clone());
     if let Some(w) = app.get_webview_window(LABEL) {
         let _ = w.eval(format!("window.dispatchEvent(new CustomEvent('share-mode', {{ detail: '{mode}' }}))"));
@@ -120,6 +126,7 @@ fn open_mode(app: &AppHandle, mode: &'static str) {
             .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
         match builder.build() {
             Ok(window) => {
+                crate::lyrics::wake();
                 crate::settings_window::place(&window, main.as_ref());
                 let _ = window.show();
                 let _ = window.set_focus();

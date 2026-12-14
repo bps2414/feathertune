@@ -109,6 +109,11 @@ pub fn is_open() -> bool {
     WINDOW.load(Ordering::Relaxed) != 0
 }
 
+/// Whether the mini player is open with its lyrics band visible.
+pub fn lyrics_open() -> bool {
+    is_open() && LYRICS.load(Ordering::Relaxed)
+}
+
 /// Opens the mini player and hides the main window. Does nothing when the plugin is off.
 pub fn open(app: &AppHandle) {
     if !app.state::<Live>().plugin("mini_player") {
@@ -123,6 +128,10 @@ pub fn open(app: &AppHandle) {
             return;
         }
         crate::set_hidden(&handle, true);
+        crate::album_color::wake();
+        if LYRICS.load(Ordering::Relaxed) {
+            crate::lyrics::wake();
+        }
     });
 }
 
@@ -451,6 +460,9 @@ impl Mini {
                 let top = (r.bottom - h).max(info.rcWork.top);
                 let _ = SetWindowPos(hwnd, None, r.left, top, r.right - r.left, h, SWP_NOZORDER | SWP_NOACTIVATE);
             }
+        }
+        if on {
+            crate::lyrics::wake();
         }
         self.update_lyrics(hwnd);
         gfx::invalidate(hwnd);

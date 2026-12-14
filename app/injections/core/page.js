@@ -123,6 +123,9 @@ const LIBRARY_SETTLE_MS = 1000;
 // Tries to find the sidebar after load (it renders late); no polling once it is found or after the last try.
 const GUIDE_TRIES_MS = [1000, 3000, 8000, 20000];
 const REFRESH_MS = 15000;
+// While hidden in the tray or minimized, Rust extrapolates position_now() cleanly and every real state
+// change (track, play/pause, seek, volume, ad) is still sent immediately, so periodic pings can be 3x rarer.
+const HIDDEN_REFRESH_MS = 45000;
 const MAX_QUEUE = 200;
 const QUEUE_SETTLE_MS = 500;
 const VOLUME_SETTLE_MS = 150;
@@ -130,6 +133,7 @@ let lastKey = '';
 let lastSent = 0;
 let lastQueue = '';
 let lastWhere = '';
+let lastWhereObj = null;
 let lastTrackId = null;
 let lastAd = false;
 
@@ -277,13 +281,28 @@ const send = (video, force, queueChanged = false) => {
   lastAd = s.ad;
   const key = [s.id, s.title, s.artist, s.album, s.artwork, s.duration, s.paused, s.volume, s.muted, s.ad].join('\u0000');
   const now = performance.now();
-  const due = force || (!s.paused && now - lastSent >= REFRESH_MS);
+  const refreshMs = document.hidden ? HIDDEN_REFRESH_MS : REFRESH_MS;
+  const due = force || (!s.paused && now - lastSent >= refreshMs);
   if (key === lastKey && !due && !queueChanged) return;
-  // The site's state is only read here: on a change, not on every timeupdate.
-  const w = where();
-  s.duration = Math.round(trusted(s.duration, s.id) * 10) / 10;
-  const whereKey = [w.list, w.next?.id, w.current].join('\u0000');
-  if (key === lastKey && !due && whereKey === lastWhere && w.queue.map((x) => x.id).join(',') === lastQueue) return;
+  // On periodic position refreshes / seeks of the same track with no queue mutation, reuse the cached
+  // queue context instead of walking and mapping up to 200 queue entries again.
+  let w = lastWhereObj;
+  let sendQueue = false;
+  if (key !== lastKey || queueChanged || !w) {
+    w = where();
+    s.duration = Math.round(trusted(s.duration, s.id) * 10) / 10;
+    const whereKey = [w.list, w.next?.id, w.current].join('\u0000');
+    const queueKey = w.queue.map((x) => x.id).join(',');
+    if (key === lastKey && !due && whereKey === lastWhere && queueKey === lastQueue) return;
+    lastWhere = whereKey;
+    lastWhereObj = { list: w.list, next: w.next, current: w.current };
+    if (queueKey !== lastQueue) {
+      lastQueue = queueKey;
+      sendQueue = true;
+    }
+  } else {
+    s.duration = Math.round(trusted(s.duration, s.id) * 10) / 10;
+  }
   if (s.id && s.id !== lastTrackId) {
     lastTrackId = s.id;
     try {
@@ -291,16 +310,11 @@ const send = (video, force, queueChanged = false) => {
     } catch {}
   }
   lastKey = key;
-  lastWhere = whereKey;
   lastSent = now;
   s.list = w.list;
   s.next = w.next;
   s.current = w.current;
-  const queueKey = w.queue.map((x) => x.id).join(',');
-  if (queueKey !== lastQueue) {
-    lastQueue = queueKey;
-    s.queue = w.queue;
-  }
+  if (sendQueue) s.queue = w.queue;
   window.__TAURI_INTERNALS__?.invoke('player_state', { state: JSON.stringify(s) }).catch(() => {});
   // The imported extensions' page code gets the same state (injections/extensions/page.js), when any runs.
   try {

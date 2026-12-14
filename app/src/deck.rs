@@ -30,10 +30,12 @@
 //!   skew and round trips, when the voice was ready and in step, and its offset at the swap.
 
 use std::collections::VecDeque;
+use std::future::poll_fn;
 use std::ops::RangeInclusive;
-use std::sync::Mutex;
+use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc;
+use std::sync::{Mutex, OnceLock, mpsc};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
@@ -41,6 +43,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::webview::{NewWindowResponse, WebviewBuilder};
 use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Url, Webview, WebviewUrl};
+use tokio::sync::Notify;
+use tokio::sync::broadcast::error::RecvError;
 
 use crate::audio::{CURVES, EQ_MAX_DB};
 use crate::player::{Player, valid_id};
@@ -369,12 +373,28 @@ fn level(a: &Main) -> serde_json::Value {
     json!({ "volume": a.volume, "muted": a.muted })
 }
 
-static WAKE: std::sync::OnceLock<(std::sync::Mutex<()>, std::sync::Condvar)> = std::sync::OnceLock::new();
+static WAKE: OnceLock<Notify> = OnceLock::new();
 
 /// Wakes the transition-voice worker when `crossfade` is turned on in settings.
 pub fn wake() {
-    if let Some((_, cv)) = WAKE.get() {
-        cv.notify_all();
+    if let Some(n) = WAKE.get() {
+        n.notify_one();
+    }
+}
+
+/// How long to sleep before polling `site` with `ExecuteScript` again: near the end of the track we poll
+/// every `IDLE` (2 s); far from the fade window we sleep dynamically (up to 30 s) and wake immediately on
+/// any `Player` event (seek, track change, pause/resume) or settings change.
+fn idle_wait(duration: f64, position: f64, crossfade_s: f64) -> Duration {
+    if !(duration.is_finite() && duration > 0.0 && position.is_finite() && position >= 0.0) {
+        return IDLE;
+    }
+    let lead_margin = *OPEN_S.end() + crossfade_s.clamp(0.0, 12.0) + 5.0;
+    let remaining = duration - position;
+    if remaining <= lead_margin {
+        IDLE
+    } else {
+        Duration::from_secs_f64((remaining - lead_margin).clamp(IDLE.as_secs_f64(), 30.0))
     }
 }
 
@@ -383,25 +403,55 @@ pub fn start(app: &AppHandle) {
         return;
     }
     let app = app.clone();
+    let mut rx = app.state::<Player>().subscribe();
+    let wake = WAKE.get_or_init(Notify::new);
     std::thread::spawn(move || {
-        let pair = WAKE.get_or_init(|| (std::sync::Mutex::new(()), std::sync::Condvar::new()));
         let mut last_fade = None;
         // The last track the voice was tried on: each one gets a single attempt.
         let mut tried: Option<String> = None;
         loop {
+            let enabled = app.state::<Live>().plugin("crossfade") && !OFF.load(Ordering::Relaxed);
+            let current = app.state::<Player>().current();
+            let active_track = current.filter(|s| enabled && !s.paused && !s.ad);
+            let wait = active_track.as_ref().map(|s| {
+                let fade_s = f64::from(app.state::<Live>().get().audio.crossfade_ms) / 1000.0;
+                idle_wait(s.track.duration, s.position_now(), fade_s)
+            });
+
+            // Sleep until the computed window or until a player/settings event arrives.
+            let closed = tauri::async_runtime::block_on(async {
+                let wait_event = async {
+                    let mut recv = pin!(rx.recv());
+                    let mut woke = pin!(wake.notified());
+                    let picked = poll_fn(|cx| {
+                        if let Poll::Ready(res) = recv.as_mut().poll(cx) {
+                            return Poll::Ready(Some(res));
+                        }
+                        if woke.as_mut().poll(cx).is_ready() {
+                            return Poll::Ready(None);
+                        }
+                        Poll::Pending
+                    })
+                    .await;
+                    matches!(picked, Some(Err(RecvError::Closed)))
+                };
+                match wait {
+                    Some(d) => tokio::time::timeout(d, wait_event).await.unwrap_or(false),
+                    None => wait_event.await,
+                }
+            });
+            if closed {
+                break;
+            }
             if !app.state::<Live>().plugin("crossfade") || OFF.load(Ordering::Relaxed) {
-                let guard = pair.0.lock().unwrap_or_else(|e| e.into_inner());
-                let _guard = pair.1.wait(guard);
                 continue;
             }
-            {
-                let guard = pair.0.lock().unwrap_or_else(|e| e.into_inner());
-                let _guard = pair.1.wait_timeout(guard, IDLE);
-            }
-            if !app.state::<Live>().plugin("crossfade") || OFF.load(Ordering::Relaxed) {
+            let Some(state) = app.state::<Player>().current().filter(|s| !s.paused && !s.ad) else {
                 continue;
-            }
-            if app.state::<crate::player::Player>().current().is_none_or(|s| s.paused) {
+            };
+            // Skip ExecuteScript while still well before the fade window.
+            let fade_s = f64::from(app.state::<Live>().get().audio.crossfade_ms) / 1000.0;
+            if idle_wait(state.track.duration, state.position_now(), fade_s) > IDLE {
                 continue;
             }
             let Some(site) = app.get_webview("site") else { continue };
@@ -904,5 +954,17 @@ mod tests {
         assert_eq!(c.comp, Some(Comp { threshold: 0.0, knee: 40.0, ratio: 1.0, attack: 0.0, release: 1.0 }));
         assert_eq!(c.trim, MAX_TRIM);
         assert!(Chain { eq: vec![1.0; 3], comp: None, trim: 1.0 }.clamped().eq.is_empty());
+    }
+
+    #[test]
+    fn idle_wait_sleeps_long_early_and_polls_near_fade() {
+        // 240 s track at 10 s with 6 s fade: far from fade -> capped at 30 s.
+        assert_eq!(idle_wait(240.0, 10.0, 6.0), Duration::from_secs(30));
+        // 240 s track at 195 s with 6 s fade (margin = 25 + 6 + 5 = 36 s -> 204 s): ~9 s wait.
+        assert_eq!(idle_wait(240.0, 195.0, 6.0), Duration::from_secs(9));
+        // Inside the lead margin -> polls at IDLE (2 s).
+        assert_eq!(idle_wait(240.0, 210.0, 6.0), IDLE);
+        // Unknown duration -> polls at IDLE.
+        assert_eq!(idle_wait(0.0, 10.0, 6.0), IDLE);
     }
 }

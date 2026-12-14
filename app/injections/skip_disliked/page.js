@@ -15,6 +15,7 @@ const PLAYED_MS = 10000;
 const MAX_IN_A_ROW = 5;
 
 let seen = null;
+let seenTitle = '';
 let skippedId = null;
 let inARow = 0;
 let timer = 0;
@@ -44,12 +45,17 @@ const check = (id) => {
 
 const onMedia = (e) => {
   if (!(e.target instanceof HTMLVideoElement)) return;
+  if (e.type === 'timeupdate' && seen) {
+    const title = navigator.mediaSession?.metadata?.title || '';
+    if (title && title === seenTitle) return;
+  }
   const player = getPlayer();
   // During an ad nothing is recorded: the track is looked at when its own audio starts.
   if (!player || adShowing(player)) return;
   const id = trackId(player);
   if (!id || id === seen) return;
   seen = id;
+  seenTitle = navigator.mediaSession?.metadata?.title || '';
   clearTimeout(timer);
   timer = setTimeout(() => check(id), READ_DELAY_MS);
 };

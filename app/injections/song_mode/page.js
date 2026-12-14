@@ -14,6 +14,7 @@ const SELECTORS = {
 
 // The id of the track the choice was made for (or that the user chose Video for).
 let handled = null;
+let handledTitle = '';
 let observer = null;
 
 const getPlayer = () => feathertune.dom?.player?.() ?? document.querySelector(SELECTORS.player);
@@ -35,6 +36,7 @@ const act = () => {
     video.getAttribute('aria-pressed') === 'true' ||
     document.querySelector(SELECTORS.mode)?.getAttribute('playback-mode') === 'OMV_PREFERRED';
   handled = id;
+  handledTitle = navigator.mediaSession?.metadata?.title || '';
   if (onVideo) song.click();
 };
 
@@ -52,6 +54,11 @@ const watch = () => {
 
 const onMedia = (e) => {
   if (!(e.target instanceof HTMLVideoElement)) return;
+  // Fast path on timeupdate: skip player/DOM lookups while the already-handled track has not changed.
+  if (e.type === 'timeupdate' && handled) {
+    const title = navigator.mediaSession?.metadata?.title || '';
+    if (title && title === handledTitle) return;
+  }
   if (!getPlayer()) {
     observer?.disconnect();
     observer = null;
@@ -72,7 +79,10 @@ document.addEventListener(
   (e) => {
     if (!e.isTrusted || !e.target.closest?.(SELECTORS.videoButton)) return;
     const player = getPlayer();
-    if (player) handled = trackId(player);
+    if (player) {
+      handled = trackId(player);
+      handledTitle = navigator.mediaSession?.metadata?.title || '';
+    }
   },
   true,
 );

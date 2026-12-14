@@ -807,6 +807,19 @@ const onTime = (v) => {
     wire();
   }
   if (ad || v.paused) return;
+  // Fast exit when no time-driven audio feature is active (plain EQ/compressor/effects/visualizer).
+  if (
+    !on('crossfade') &&
+    !on('track_analysis') &&
+    !on('skip_silence') &&
+    !fade &&
+    !overlap &&
+    !rateBack &&
+    !pendingIn &&
+    !analysis
+  ) {
+    return;
+  }
   const id = currentId();
   if (id && id !== trackId) startTrack(v, id);
   if (pendingIn && id) enterAt(v, id);
@@ -1103,12 +1116,19 @@ const MINOR = [6.33, 2.68, 3.52, 5.38, 2.6, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 
 const TAP_CODE = `registerProcessor('feathertune-tap', class extends AudioWorkletProcessor {
   constructor() {
     super();
+    this.pool = [new Float32Array(4096)];
     this.buf = new Float32Array(4096);
     this.n = 0;
     this.at = 0;
     this.next = -1;
     this.stopped = false;
-    this.port.onmessage = () => { this.stopped = true; };
+    this.port.onmessage = (e) => {
+      if (e.data === 0) {
+        this.stopped = true;
+      } else if (e.data instanceof Float32Array && e.data.length === 4096 && this.pool.length < 4) {
+        this.pool.push(e.data);
+      }
+    };
   }
   process(inputs) {
     if (this.stopped) return false;
@@ -1119,17 +1139,21 @@ const TAP_CODE = `registerProcessor('feathertune-tap', class extends AudioWorkle
     for (let i = 0; i < a.length; i++) {
       if (this.n === 0) this.at = (currentFrame + i) / sampleRate;
       this.buf[this.n++] = (a[i] + b[i]) / 2;
-      if (this.n === this.buf.length) { this.port.postMessage({ b: this.buf, t: this.at }, [this.buf.buffer]); this.buf = new Float32Array(4096); this.n = 0; }
+      if (this.n === this.buf.length) {
+        const out = this.buf;
+        this.buf = this.pool.pop() || new Float32Array(4096);
+        this.n = 0;
+        this.port.postMessage({ b: out, t: this.at }, [out.buffer]);
+      }
     }
     this.next = currentFrame + a.length;
     return true;
   }
 });`;
 
-// In-place radix-2 FFT (re, im of length n, a power of two), with tables kept per size.
+// In-place radix-2 FFT (re, im of length n, a power of two), with tables and scratch buffers kept per size.
 const fftTables = new Map();
-const fft = (re, im) => {
-  const n = re.length;
+const fftTable = (n) => {
   let t = fftTables.get(n);
   if (!t) {
     const rev = new Uint32Array(n);
@@ -1146,14 +1170,31 @@ const fft = (re, im) => {
       sin[i] = -Math.sin((2 * Math.PI * i) / n);
     }
     const win = Float32Array.from({ length: n }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / n));
-    t = { rev, cos, sin, win };
+    t = {
+      rev,
+      cos,
+      sin,
+      win,
+      re: new Float32Array(n),
+      im: new Float32Array(n),
+      mag: new Float32Array(n / 2),
+    };
     fftTables.set(n, t);
   }
+  return t;
+};
+const fft = (re, im) => {
+  const n = re.length;
+  const t = fftTable(n);
   for (let i = 0; i < n; i++) {
     const j = t.rev[i];
     if (j > i) {
-      [re[i], re[j]] = [re[j], re[i]];
-      [im[i], im[j]] = [im[j], im[i]];
+      const tr = re[i];
+      re[i] = re[j];
+      re[j] = tr;
+      const ti = im[i];
+      im[i] = im[j];
+      im[j] = ti;
     }
   }
   for (let size = 2; size <= n; size <<= 1) {
@@ -1177,15 +1218,14 @@ const fft = (re, im) => {
   return t;
 };
 // The windowed spectrum's magnitudes of the last n samples of `ring` (a circular buffer at `pos`).
+// Reuses the per-size scratch buffer (zero per-frame allocations); callers consume it immediately.
 const spectrum = (ring, pos, n) => {
-  const re = new Float32Array(n);
-  const im = new Float32Array(n);
+  const t = fftTable(n);
+  const { re, im, win, mag } = t;
   const len = ring.length;
-  for (let i = 0; i < n; i++) re[i] = ring[(pos - n + i + len) % len];
-  const t = fftTables.get(n) || fft(new Float32Array(n), new Float32Array(n));
-  for (let i = 0; i < n; i++) re[i] *= t.win[i];
+  for (let i = 0; i < n; i++) re[i] = ring[(pos - n + i + len) % len] * win[i];
+  im.fill(0);
   fft(re, im);
-  const mag = new Float32Array(n / 2);
   for (let k = 0; k < n / 2; k++) mag[k] = Math.hypot(re[k], im[k]);
   return mag;
 };
@@ -1205,16 +1245,27 @@ const ensureTap = () => {
   nodes.zero ||= ctx.createGain();
   nodes.zero.gain.value = 0;
   if (worklet === 'ok') {
-    tapNode = new AudioWorkletNode(ctx, 'feathertune-tap', { numberOfOutputs: 1, outputChannelCount: [1] });
-    tapNode.port.onmessage = (e) => feed(e.data.b, e.data.t);
+    const node = new AudioWorkletNode(ctx, 'feathertune-tap', { numberOfOutputs: 1, outputChannelCount: [1] });
+    node.port.onmessage = (e) => {
+      const buf = e.data.b;
+      feed(buf, e.data.t);
+      // Recycle the buffer back to the audio worklet so process() allocates nothing on the real-time thread.
+      if (tapNode === node && buf instanceof Float32Array) {
+        try {
+          node.port.postMessage(buf, [buf.buffer]);
+        } catch {}
+      }
+    };
+    tapNode = node;
     tapKind = 'worklet';
   } else {
+    let mono = null;
     tapNode = ctx.createScriptProcessor(4096, 2, 1);
     tapNode.onaudioprocess = (e) => {
       const input = e.inputBuffer;
       const a = input.getChannelData(0);
       const b = input.numberOfChannels > 1 ? input.getChannelData(1) : a;
-      const mono = new Float32Array(a.length);
+      if (!mono || mono.length !== a.length) mono = new Float32Array(a.length);
       for (let i = 0; i < a.length; i++) mono[i] = (a[i] + b[i]) / 2;
       // `playbackTime` is when this block's output plays: one block after its input ended.
       feed(mono, e.playbackTime - (2 * a.length) / input.sampleRate);
@@ -1260,6 +1311,9 @@ const startAnalysis = (v, id) => {
     sinceHop: 0,
     sinceChroma: 0,
     prev: null,
+    lmA: new Float32Array(A.FRAME / 2),
+    lmB: new Float32Array(A.FRAME / 2),
+    lmNext: 0,
     // Per 100 ms bin: summed power of low, mid, high and the frame count.
     bins: new Float32Array(Math.min(A.MAX_BINS, Math.ceil(length / A.BIN_S) + 1) * 4),
     covered: 0,
@@ -1296,10 +1350,13 @@ const stopAnalysis = (send) => {
   analysed.add(a.id);
   dropTap();
   if (send) {
-    const facts = finish(a);
-    a.probe.max_drift_ms = Math.round(a.probe.max_drift_ms);
-    const probe = JSON.stringify(a.probe);
-    if (facts) window.__TAURI_INTERNALS__?.invoke('audio_facts', { facts: JSON.stringify(facts), probe }).catch(() => {});
+    // Defer the autocorrelation + comb search off the track-switch tick so playback transition stays glitch-free.
+    setTimeout(() => {
+      const facts = finish(a);
+      a.probe.max_drift_ms = Math.round(a.probe.max_drift_ms);
+      const probe = JSON.stringify(a.probe);
+      if (facts) window.__TAURI_INTERNALS__?.invoke('audio_facts', { facts: JSON.stringify(facts), probe }).catch(() => {});
+    }, 0);
   }
 };
 
@@ -1410,7 +1467,8 @@ const frame = (a, nyquist) => {
     a.onsetFrom = a.t;
   }
   // The onset strength (spectral flux of the log magnitudes) at this frame's time, the whole track.
-  const lm = new Float32Array(mag.length);
+  const lm = a.lmNext === 0 ? a.lmA : a.lmB;
+  a.lmNext = 1 - a.lmNext;
   for (let k = 1; k < mag.length; k++) lm[k] = Math.log1p(100 * mag[k]);
   const idx = Math.round(a.t * a.fps);
   if (a.prev && a.soundAt !== null && idx >= 0 && idx < a.onsets.length) {
@@ -2016,6 +2074,7 @@ feathertune.onGc?.(() => {
     vis.bytes = null;
     if (vis.canvas && (vis.canvas.width || vis.canvas.height)) vis.canvas.width = vis.canvas.height = 0;
   }
+  if (!analysis) fftTables.clear();
 });
 
 // --- media events ---

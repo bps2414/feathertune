@@ -278,6 +278,7 @@ fn main() {
             if hidden || mini {
                 set_hidden(app.handle(), true);
             }
+            memory::start(app.handle());
             let live = app.state::<settings::Live>();
             if live.plugin("tracker_filter") {
                 privacy::install(&site, &profile, measure);
@@ -707,15 +708,65 @@ pub(crate) fn player_open_playlist(app: &AppHandle, list: &str) -> bool {
     open_playlist_call(list).is_some_and(|call| player_call(app, &call))
 }
 
-/// Hidden: window off, WebView2 not visible and MemoryUsageTargetLevel=Low (page memory goes to
-/// the page file and playback continues). Shown: back to visible and Normal, and the mini player
-/// closes.
-pub(crate) fn set_hidden(app: &AppHandle, hidden: bool) {
+static TRAY_HIDDEN: AtomicBool = AtomicBool::new(false);
+static MINIMIZED: AtomicBool = AtomicBool::new(false);
+static SITE_BACKGROUND: AtomicBool = AtomicBool::new(false);
+
+/// Whether the main window is hidden in the tray or minimized on the taskbar.
+pub(crate) fn is_background() -> bool {
+    TRAY_HIDDEN.load(Ordering::Relaxed) || MINIMIZED.load(Ordering::Relaxed)
+}
+
+/// Applies the unified background state (`tray || minimized`) to WebView2 and visual/lookup modules.
+fn sync_site_background(app: &AppHandle) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, ICoreWebView2_19,
     };
     use windows_core::Interface;
 
+    let bg = is_background();
+    if SITE_BACKGROUND.swap(bg, Ordering::Relaxed) == bg {
+        return;
+    }
+    let Some(site) = app.get_webview("site") else { return };
+    if bg {
+        injections::set_hidden(app, true);
+        ambient::set_hidden(app, true);
+        album_color::set_background(app, true);
+        lyrics::set_background(app, true);
+        memory::set_background(app, true);
+    }
+    let _ = site.with_webview(move |wv| unsafe {
+        let controller = wv.controller();
+        let _ = controller.SetIsVisible(!bg);
+        let level =
+            if bg { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
+        if let Ok(w19) = controller.CoreWebView2().and_then(|c| c.cast::<ICoreWebView2_19>())
+            && let Err(e) = w19.SetMemoryUsageTargetLevel(level)
+        {
+            eprintln!("SetMemoryUsageTargetLevel failed: {e}");
+        }
+    });
+    if !bg {
+        memory::set_background(app, false);
+        injections::set_hidden(app, false);
+        ambient::set_hidden(app, false);
+        album_color::set_background(app, false);
+        lyrics::set_background(app, false);
+    }
+    println!("{} memory {}", if bg { "hidden," } else { "shown," }, if bg { "Low" } else { "Normal" });
+}
+
+/// Called by titlebar.rs on `WM_SIZE` when the main window is minimized or restored on the taskbar.
+pub(crate) fn set_minimized(app: &AppHandle, minimized: bool) {
+    MINIMIZED.store(minimized, Ordering::Relaxed);
+    sync_site_background(app);
+}
+
+/// Hidden: window off, WebView2 not visible and MemoryUsageTargetLevel=Low (page memory goes to
+/// the page file and playback continues). Shown: back to visible and Normal, and the mini player
+/// closes.
+pub(crate) fn set_hidden(app: &AppHandle, hidden: bool) {
     let (Some(window), Some(site)) = (app.get_window("main"), app.get_webview("site")) else { return };
     if hidden {
         // The stage ends with the window shown (stage.rs); first, so the window leaves fullscreen visible.
@@ -728,55 +779,39 @@ pub(crate) fn set_hidden(app: &AppHandle, hidden: bool) {
         // A page left in fullscreen would keep the window fullscreen (titlebar.rs) once it is back.
         let _ = site.eval("document.fullscreenElement && document.exitFullscreen()");
         let _ = window.hide();
-        injections::set_hidden(app, true);
-        ambient::set_hidden(app, true);
-        memory::set_hidden(app, true);
+        TRAY_HIDDEN.store(true, Ordering::Relaxed);
+        sync_site_background(app);
+        return;
     }
-    let _ = site.with_webview(move |wv| unsafe {
-        let controller = wv.controller();
-        let _ = controller.SetIsVisible(!hidden);
-        let level = if hidden {
-            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
-        } else {
-            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
-        };
-        if let Ok(w19) = controller.CoreWebView2().and_then(|c| c.cast::<ICoreWebView2_19>())
-            && let Err(e) = w19.SetMemoryUsageTargetLevel(level)
-        {
-            eprintln!("SetMemoryUsageTargetLevel failed: {e}");
-        }
-    });
-    if !hidden {
-        use windows::Win32::Foundation::HWND;
-        use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SW_SHOW, ShowWindow};
 
-        // The window is created hidden (start screen, --hidden), and tao applies the maximize the
-        // window state restores to a hidden window as a style bit only: shown, SW_MAXIMIZE then takes
-        // it as already maximized and it comes up at its normal size, at times not at all. The first
-        // time it shows, maximize it again for real (once visible: tao would hide it again otherwise).
-        static FIRST_SHOW: AtomicBool = AtomicBool::new(true);
-        let remaximize = FIRST_SHOW.swap(false, Ordering::Relaxed) && window.is_maximized().unwrap_or(false);
-        miniplayer::close(app);
-        let _ = window.show();
-        let _ = window.unminimize();
-        if let Ok(hwnd) = window.hwnd() {
-            unsafe {
-                if !IsWindowVisible(HWND(hwnd.0)).as_bool() {
-                    eprintln!("main window still hidden after show; showing it directly");
-                    let _ = ShowWindow(HWND(hwnd.0), SW_SHOW);
-                }
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{IsWindowVisible, SW_SHOW, ShowWindow};
+
+    // The window is created hidden (start screen, --hidden), and tao applies the maximize the
+    // window state restores to a hidden window as a style bit only: shown, SW_MAXIMIZE then takes
+    // it as already maximized and it comes up at its normal size, at times not at all. The first
+    // time it shows, maximize it again for real (once visible: tao would hide it again otherwise).
+    static FIRST_SHOW: AtomicBool = AtomicBool::new(true);
+    let remaximize = FIRST_SHOW.swap(false, Ordering::Relaxed) && window.is_maximized().unwrap_or(false);
+    miniplayer::close(app);
+    TRAY_HIDDEN.store(false, Ordering::Relaxed);
+    MINIMIZED.store(false, Ordering::Relaxed);
+    let _ = window.show();
+    let _ = window.unminimize();
+    if let Ok(hwnd) = window.hwnd() {
+        unsafe {
+            if !IsWindowVisible(HWND(hwnd.0)).as_bool() {
+                eprintln!("main window still hidden after show; showing it directly");
+                let _ = ShowWindow(HWND(hwnd.0), SW_SHOW);
             }
         }
-        if remaximize {
-            let _ = window.unmaximize();
-            let _ = window.maximize();
-        }
-        let _ = window.set_focus();
-        memory::set_hidden(app, false);
-        injections::set_hidden(app, false);
-        ambient::set_hidden(app, false);
     }
-    println!("{} memory {}", if hidden { "hidden," } else { "shown," }, if hidden { "Low" } else { "Normal" });
+    if remaximize {
+        let _ = window.unmaximize();
+        let _ = window.maximize();
+    }
+    let _ = window.set_focus();
+    sync_site_background(app);
 }
 
 /// Evaluates a script on the main thread and hands its JSON result to `done`.

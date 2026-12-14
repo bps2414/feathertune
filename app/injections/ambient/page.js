@@ -118,6 +118,10 @@ const paint = () => {
 
 const motion = () => {
   wrap.classList.toggle('ft-still', document.hidden || !document.hasFocus());
+  if (!document.hidden && !off && cover() !== shown) {
+    watch();
+    update();
+  }
 };
 
 // The picture moves with the window size and the page layout; both are rare events.
@@ -143,11 +147,11 @@ for (const type of ['loadedmetadata', 'play']) {
   );
 }
 // In a gapless queue the next track starts on the same <video> without those events: its cover is
-// checked on the time events (a string compare until it changes).
+// checked on the time events (skipped while hidden; caught up on visibilitychange).
 document.addEventListener(
   'timeupdate',
   () => {
-    if (!off && cover() !== shown) {
+    if (!off && !document.hidden && cover() !== shown) {
       watch();
       update();
     }

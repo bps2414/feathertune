@@ -102,6 +102,10 @@ struct Menu {
     closing: bool,
 }
 
+pub fn is_open() -> bool {
+    WINDOW.load(Ordering::Relaxed) != 0
+}
+
 /// Opens the menu at the cursor (any thread).
 pub fn open(app: &AppHandle) {
     let handle = app.clone();
@@ -112,6 +116,8 @@ pub fn open(app: &AppHandle) {
         }
         if let Err(e) = unsafe { create(&handle) } {
             eprintln!("tray menu unavailable: {e}");
+        } else {
+            crate::album_color::wake();
         }
     });
 }
